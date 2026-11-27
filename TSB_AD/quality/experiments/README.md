@@ -59,6 +59,7 @@ c = settings(); c['datasets'] = c['datasets'][:3]; main(c)"
 | `DETECTORS` | IForest, LOF, MatrixProfile | names from TSB-AD's detector pools, run with their tuned hyperparameters |
 | `SEEDS` | 4286, 48608, 72078 | every run is repeated once per seed |
 | `CORRUPTION_SETTINGS` | 23 settings over white_noise, spikes, stuck (the other 6 types commented out) | the types to run and their parameter grids; every parameter has at least 3 values. `applicability` (`global`, `normal_only`, `anomalies_only`: which points are polluted) is swept like a parameter; without it a type uses its default (spikes `normal_only`, the rest `global`) |
+| `ORDERING_CONFIGS` (`enums/ordering.py`) | 14 enabled: P1-P5 (point swaps), D1 (point delays), S1-S5 (segment swaps), B1-B3 (delayed batches); D2, P6, S6, B4-B6 optional, LP/LS/LD legacy | the ordering-error configurations, each with an `id` and `family` / `mechanism` / `granularity`; the id is not stored, `config_id(pollution, params)` finds it, and two configurations may not share (pollution, params) |
 | `IMPUTATIONS` | `saits` | the PyPOTS imputers of the missing points (`pypots.imputation` class names in lower case: saits, brits, lerp, locf, mean, median, ...), each with its default settings and a separate run; only after `point_missing`, `burst_missing`, `gilbert_elliott` |
 
 `settings()` returns all of this as one dict; edit it (as in the small run above) to run a subset.

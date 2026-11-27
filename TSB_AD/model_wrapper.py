@@ -6,7 +6,7 @@ from sklearn.preprocessing import MinMaxScaler
 from .utils.slidingWindows import find_length_rank
 
 Unsupervise_AD_Pool = ['FFT', 'SR', 'NORMA', 'Series2Graph', 'Sub_IForest', 'IForest', 'LOF', 'Sub_LOF', 'POLY', 'MatrixProfile', 'Sub_PCA', 'PCA', 'HBOS',
-                        'Sub_HBOS', 'KNN', 'Sub_KNN','KMeansAD', 'KMeansAD_U', 'KShapeAD', 'COPOD', 'CBLOF', 'COF', 'EIF', 'RobustPCA', 'MMPAD', 'Lag_Llama', 'TimesFM', 'Chronos', 'MOMENT_ZS', 'TSPulse_ZS', 'Time_RCD', 'HSF_U', 'HSF_Causal']
+                        'Sub_HBOS', 'KNN', 'Sub_KNN','KMeansAD', 'KMeansAD_U', 'KShapeAD', 'COPOD', 'CBLOF', 'COF', 'EIF', 'RobustPCA', 'MMPAD', 'Lag_Llama', 'TimesFM', 'Chronos', 'MOMENT_ZS', 'TSPulse_ZS', 'Time_RCD', 'HSF_U', 'HSF_Causal', 'HYDRA']
 Semisupervise_AD_Pool = ['Left_STAMPi', 'SAND', 'MCD', 'Sub_MCD', 'OCSVM', 'Sub_OCSVM', 'AutoEncoder', 'CNN', 'LSTMAD', 'TranAD', 'USAD', 'OmniAnomaly', 'PatchTST',
                         'AnomalyTransformer', 'TimesNet', 'FITS', 'Donut', 'OFA', 'MOMENT_FT', 'M2N2', 'TSPulse_FT', 'xLSTMAD', 'CHARM', 'StreamVAE', 'HSF', 'PaAno_PAI', 'SHADE', 'TimeRCD_MAFT', 'AxonAD', 'VERITY_AD', 'Syntropic']
 
@@ -129,6 +129,18 @@ def run_Series2Graph(data, periodicity=1):
 
     score = s2g.decision_scores_
     score = np.array([score[0]]*math.ceil(query_length//2) + list(score) + [score[-1]]*(query_length//2))
+    return score.ravel()
+
+def run_HYDRA(data, periodicity=None, winsize=None, K=2, n_jobs=1, random_state=42):
+    """HYDRA (Huang et al., PACMMOD 2026), approximate version. The window is `find_length_rank(periodicity)`
+    when `periodicity` is given, else `winsize` (multivariate). `random_state` breaks the ties of the hierarchical
+    compression (42: HYDRA's default)."""
+    from .models.HYDRA import HYDRA
+    slidingWindow = find_length_rank(data, rank=periodicity) if periodicity is not None else winsize
+    model = HYDRA(win_size=slidingWindow, stride=1, K=K, include_all_windows=True, ann_threads=n_jobs,
+                  random_state=random_state)
+    model.compress_and_score_multi(data)
+    score, _ = model.ensemble_maxpool_windows()
     return score.ravel()
 
 def run_Sub_PCA(data, periodicity=1, n_components=None, n_jobs=1):

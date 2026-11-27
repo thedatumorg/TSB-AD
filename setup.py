@@ -46,6 +46,8 @@ setup(
         'quality': ['uv'],
         # Experiments that store their results in Postgres (TSB_AD.quality.experiments).
         'quality-experiments': ['uv', 'psycopg2-binary', 'minio>=7.2.20', 'pypots>=1.5'],
+        # HYDRA's nearest-neighbor index (imported as `hnswlib`); hnswlib itself ships no wheels.
+        'hydra': ['chroma-hnswlib==0.7.6'],
     },
     python_requires='>=3.8',  # Minimum version requirement of the package
     entry_points={},

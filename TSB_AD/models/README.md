@@ -32,6 +32,11 @@ gluonts[torch]<=0.14.4
 and download the checkpoint from [Link](https://github.com/time-series-foundation-models/lag-llama) and add the path to [Lag_Llama.py](https://github.com/TheDatumOrg/TSB-AD/blob/main/TSB_AD/models/Lag_Llama.py).
 
 
+If you want to use [HYDRA](https://github.com/thedatumorg/HYDRA), please install the following (a build of `hnswlib` with wheels, imported as `hnswlib`; pinned because the index decides the scores)
+```bash
+pip install chroma-hnswlib==0.7.6
+```
+
 If you want to use [xLSTMAD](https://github.com/Nyderx/xlstmad), please install the following
 ```bash
 lightning>=2.5.6

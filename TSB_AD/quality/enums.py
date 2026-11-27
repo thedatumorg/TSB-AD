@@ -85,9 +85,12 @@ PARAMS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "white_noise": (("snr_db",), ()),
     "spikes": (("fraction", "multiplier"), ()),
     "stuck": (("fraction", "stuck_blocks"), ()),
-    "point_swap": (("fraction",), ()),
-    "segment_swap": (("fraction", "num_swaps"), ()),
-    "permutation_swap": (("num_permutations",), ()),
+    "point_swap": (("fraction",), ("max_lag",)),  # max_lag: None (anywhere) or an integer >= 1
+    # one of num_swaps / segment_length; max_segment_lag (in segments, None: anywhere) needs segment_length
+    "segment_swap": (("fraction",), ("num_swaps", "segment_length", "max_segment_lag")),
+    # num_permutations (derangement) or segment_length + fraction (delayed batches; max_delay, min_batches)
+    "permutation_swap": ((), ("num_permutations", "segment_length", "max_delay", "fraction", "min_batches")),
     "late_arrival": (("fraction", "batch_size", "delay"), ()),
 }
-COUNT_PARAMS = ("num_bursts", "stuck_blocks", "num_swaps", "num_permutations", "batch_size", "delay")  # integers >= 1
+COUNT_PARAMS = ("num_bursts", "stuck_blocks", "num_swaps", "segment_length", "num_permutations", "min_batches",
+                "batch_size", "delay")  # integers >= 1

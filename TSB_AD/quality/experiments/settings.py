@@ -5,6 +5,7 @@ from pathlib import Path
 
 from TSB_AD.quality import POLLUTION_TYPES
 from TSB_AD.quality.enums import Applicability, CorruptionType
+from TSB_AD.quality.experiments.enums.ordering import ordering_pollutions
 
 
 # The types to run and their parameter grids; a type that is not here is not run. `applicability` (which points are
@@ -24,6 +25,7 @@ CORRUPTION_SETTINGS: dict[CorruptionType, dict[str, list]] = {
     # CorruptionType.POINT_SWAP: {"fraction": [0.01, 0.1, 0.4]},
     # CorruptionType.SEGMENT_SWAP: {"fraction": [0.05, 0.1, 0.2], "num_swaps": [1, 5, 20]},
     # CorruptionType.PERMUTATION_SWAP: {"num_permutations": [2, 8, 24]},
+    # The swaps run from ORDERING_CONFIGS in enums/ordering.py (the three grids above are kept there as legacy).
     # CorruptionType.LATE_ARRIVAL: {"fraction": [0.01, 0.05, 0.2], "batch_size": [1, 10, 50], "delay": [1, 5, 20]},
 }
 
@@ -53,13 +55,13 @@ def settings() -> dict:
     """The dict `run_experiment.py` runs; edit it to run a subset.
 
     `datasets`: names of the series in `EVA_LIST`, read from MinIO (`data/PERF/<name>.csv`). `pollutions`: `{type: [parameters, ...]}` from
-    `CORRUPTION_SETTINGS` (only its types). `seeds`: every run is repeated once per seed. `imputations`: `IMPUTATIONS`.
+    `CORRUPTION_SETTINGS` (only its types) and the enabled `ORDERING_CONFIGS` (`enums/ordering.py`). `seeds`: every run is repeated once per seed. `imputations`: `IMPUTATIONS`.
     """
     return {
         "datasets": eva_dataset_list(),
         "detectors": list(DETECTORS),
-        "pollutions": {kind: sweep(CORRUPTION_SETTINGS[type_]) for kind, type_ in POLLUTION_TYPES.items()
-                       if type_ in CORRUPTION_SETTINGS},
+        "pollutions": {**{kind: sweep(CORRUPTION_SETTINGS[type_]) for kind, type_ in POLLUTION_TYPES.items()
+                          if type_ in CORRUPTION_SETTINGS}, **ordering_pollutions()},
         "seeds": list(SEEDS),
         "imputations": list(IMPUTATIONS),
     }
