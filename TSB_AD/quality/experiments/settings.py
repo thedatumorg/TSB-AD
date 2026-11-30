@@ -5,6 +5,7 @@ from pathlib import Path
 
 from TSB_AD.quality import POLLUTION_TYPES
 from TSB_AD.quality.enums import Applicability, CorruptionType
+from TSB_AD.quality.experiments.enums.compound import compound_settings
 from TSB_AD.quality.experiments.enums.ordering import ordering_pollutions
 
 
@@ -55,13 +56,15 @@ def settings() -> dict:
     """The dict `run_experiment.py` runs; edit it to run a subset.
 
     `datasets`: names of the series in `EVA_LIST`, read from MinIO (`data/PERF/<name>.csv`). `pollutions`: `{type: [parameters, ...]}` from
-    `CORRUPTION_SETTINGS` (only its types) and the enabled `ORDERING_CONFIGS` (`enums/ordering.py`). `seeds`: every run is repeated once per seed. `imputations`: `IMPUTATIONS`.
+    `CORRUPTION_SETTINGS` (only its types) and the enabled `ORDERING_CONFIGS` (`enums/ordering.py`). `compound`: the steps of the
+    enabled `COMPOUND_CONFIGS` (`enums/compound.py`); `[]` runs none. `seeds`: every run is repeated once per seed. `imputations`: `IMPUTATIONS`.
     """
     return {
         "datasets": eva_dataset_list(),
         "detectors": list(DETECTORS),
         "pollutions": {**{kind: sweep(CORRUPTION_SETTINGS[type_]) for kind, type_ in POLLUTION_TYPES.items()
                           if type_ in CORRUPTION_SETTINGS}, **ordering_pollutions()},
+        "compound": compound_settings(),
         "seeds": list(SEEDS),
         "imputations": list(IMPUTATIONS),
     }

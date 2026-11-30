@@ -34,23 +34,28 @@ ORDERING_CONFIGS: list[dict] = [
     _config("P5", "swap", "point", "point_swap", {"fraction": 0.20, "max_lag": 32}),
     # point delays: mechanism comparison with P2
     _config("D1", "delay", "point", "permutation_swap", {"segment_length": 1, "max_delay": 32, "fraction": 0.05}),
-    # segment swaps: distance sweep S1-S2-S3, intensity sweep S1-S4-S5
+    # segment swaps: distance sweep S1-S2-S3, intensity sweep S1-S4-S5, length sweep S1-S7-S6. The lengths 10, 25 and 50
+    # span the detectors' windows (find_length_rank on the 340 evaluation series: median 81, quartiles 24 and 125).
+    # 100 is left out: an adjacent swap of two segments of 100 is the same event as a batch of 100 delayed by one (B1),
+    # so it would mostly repeat B1 (not exactly: segments are not aligned to batches, and at 5% it makes half as many).
     _config("S1", "swap", "segment", "segment_swap", {"fraction": 0.05, "segment_length": 10, "max_segment_lag": 1}),
     _config("S2", "swap", "segment", "segment_swap", {"fraction": 0.05, "segment_length": 10, "max_segment_lag": 4}),
     _config("S3", "swap", "segment", "segment_swap", {"fraction": 0.05, "segment_length": 10, "max_segment_lag": None}),
     _config("S4", "swap", "segment", "segment_swap", {"fraction": 0.10, "segment_length": 10, "max_segment_lag": 1}),
     _config("S5", "swap", "segment", "segment_swap", {"fraction": 0.20, "segment_length": 10, "max_segment_lag": 1}),
-    # delayed batches: distance sweep B1-B2-B3. No min_batches: at segment_length 100 it would skip none of the 340
-    # evaluation series (the shortest has 1,000 points, 10 batches)
+    _config("S7", "swap", "segment", "segment_swap", {"fraction": 0.05, "segment_length": 25, "max_segment_lag": 1}),
+    _config("S6", "swap", "segment", "segment_swap", {"fraction": 0.05, "segment_length": 50, "max_segment_lag": 1}),
+    # delayed batches: distance sweep B1-B2-B3, intensity sweep B2-B7-B8. No min_batches: at segment_length 100 it
+    # would skip none of the 340 evaluation series (the shortest has 1,000 points, 10 batches)
     _config("B1", "delay", "batch", "permutation_swap", {"segment_length": 100, "max_delay": 1, "fraction": 0.05}),
     _config("B2", "delay", "batch", "permutation_swap", {"segment_length": 100, "max_delay": 4, "fraction": 0.05}),
     _config("B3", "delay", "batch", "permutation_swap", {"segment_length": 100, "max_delay": None, "fraction": 0.05}),
+    _config("B7", "delay", "batch", "permutation_swap", {"segment_length": 100, "max_delay": 4, "fraction": 0.10}),
+    _config("B8", "delay", "batch", "permutation_swap", {"segment_length": 100, "max_delay": 4, "fraction": 0.20}),
     # optional
     _config("D2", "delay", "point", "permutation_swap", {"segment_length": 1, "max_delay": 4, "fraction": 0.05},
             enabled=False),
     _config("P6", "swap", "point", "point_swap", {"fraction": 0.05, "max_lag": 1}, enabled=False),
-    _config("S6", "swap", "segment", "segment_swap", {"fraction": 0.05, "segment_length": 50, "max_segment_lag": 1},
-            enabled=False),
     _config("B4", "delay", "batch", "permutation_swap", {"segment_length": 10, "max_delay": 1, "fraction": 0.05},
             enabled=False),
     _config("B5", "delay", "batch", "permutation_swap", {"segment_length": 100, "max_delay": 1, "fraction": 0.10},

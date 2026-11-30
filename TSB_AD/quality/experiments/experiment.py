@@ -9,6 +9,7 @@ detector, score it with TSB-AD's metrics and store the result in Postgres (`expe
 
 from __future__ import annotations
 
+import json
 import random
 import re
 import time
@@ -17,6 +18,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from TSB_AD.quality import pollute
+from TSB_AD.quality.compound import pollute_steps
 from TSB_AD.quality.enums import APPLICABILITY, LABEL_COL, POLLUTION_TYPES, VALUE_COL
 from TSB_AD.quality.experiments import database, internal
 from TSB_AD.quality.experiments.cleaning import impute_missing
@@ -110,8 +112,7 @@ class PollutedSeries:
         series (None without imputation)."""
         if imputation not in self._cache:
             if imputation == "none":
-                values, report = pollute(self.series.values, self.kind, labels=self.series.label, seed=self.seed,
-                                         return_report=True, **self.params)
+                values, report = self._pollute()
                 self._cache[imputation] = (values, report, None)
             else:
                 values, report, _ = self.get()
@@ -121,6 +122,25 @@ class PollutedSeries:
                 errors = (filled - self.series.values)[missing]
                 self._cache[imputation] = (filled, report, float(np.sqrt(np.mean(errors ** 2))) if missing.any() else None)
         return self._cache[imputation]
+
+    def _pollute(self):
+        return pollute(self.series.values, self.kind, labels=self.series.label, seed=self.seed, return_report=True,
+                       **self.params)
+
+
+class CompoundSeries(PollutedSeries):
+    """One series polluted with several pollutions in a row (`pollute_steps`; `enums/compound.py`), shared by its
+    detectors and imputers like `PollutedSeries`. Stored with `pollution = "compound"`, `params = {"steps": steps}`
+    and `applicability = "per_step"` (each step keeps its own in its params). `imputation_rmse` is measured against
+    the clean series, so it also counts what the other steps changed at the missing points (noise, reordering)."""
+
+    def __init__(self, series: Series, steps: list, seed: int):
+        steps = json.loads(json.dumps(steps, default=str))  # JSON values only (e.g. an Applicability -> its value)
+        super().__init__(series, "compound", {"steps": steps, "applicability": "per_step"}, seed)
+
+    def _pollute(self):
+        return pollute_steps(self.series.values, self.params["steps"], labels=self.series.label, seed=self.seed,
+                             return_report=True)
 
 
 def run_clean(store, series: Series, detector: str, seed: int) -> None:

@@ -20,7 +20,7 @@ from multiprocessing import get_context
 
 from TSB_AD.quality.experiments.database import ResultStore
 from TSB_AD.quality.experiments.enums.pollutions import MISSING_POLLUTIONS
-from TSB_AD.quality.experiments.experiment import PollutedSeries, load_dataset, run_clean, run_polluted
+from TSB_AD.quality.experiments.experiment import CompoundSeries, PollutedSeries, load_dataset, run_clean, run_polluted
 from TSB_AD.quality.experiments.settings import settings
 
 _store = None  # each worker process keeps one database connection
@@ -33,6 +33,11 @@ def _init_worker():
 
 def _imputations(config, kind) -> list:
     return config["imputations"] if kind in MISSING_POLLUTIONS else ["none"]
+
+
+def _compound_imputations(config, steps) -> list:
+    """The imputers of a compound setting: every imputer if one of its steps creates missing points, else "none"."""
+    return config["imputations"] if any(step["kind"] in MISSING_POLLUTIONS for step in steps) else ["none"]
 
 
 def run_dataset(config, name, clean):
@@ -54,6 +59,11 @@ def run_dataset(config, name, clean):
                 for imputation in _imputations(config, kind):
                     for detector in config["detectors"]:
                         run_polluted(_store, polluted, detector, imputation)
+        for steps in config.get("compound", []):  # several pollutions in a row (enums/compound.py)
+            compound = CompoundSeries(series, steps, seed)
+            for imputation in _compound_imputations(config, steps):
+                for detector in config["detectors"]:
+                    run_polluted(_store, compound, detector, imputation)
 
 
 def main(config=None, workers=1):
@@ -61,6 +71,7 @@ def main(config=None, workers=1):
 
     config = config or settings()
     settings_count = sum(len(grid) * len(_imputations(config, kind)) for kind, grid in config["pollutions"].items())
+    settings_count += sum(len(_compound_imputations(config, steps)) for steps in config.get("compound", []))
     runs = len(config["datasets"]) * len(config["seeds"]) * len(config["detectors"]) * (1 + settings_count)
     print(f"{len(config['datasets'])} datasets x {len(config['seeds'])} seeds x {config['detectors']} x "
           f"(clean + {settings_count} pollution settings) = {runs} runs, {workers} worker(s); "

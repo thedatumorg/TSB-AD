@@ -51,6 +51,10 @@ from TSB_AD.quality.experiments.run_experiment import main
 c = settings(); c['datasets'] = c['datasets'][:3]; main(c)"
 ```
 
+To run only some pollutions, set both keys, for example only the swaps: `c['pollutions'] = {k: c['pollutions'][k] for k in
+('point_swap', 'segment_swap', 'permutation_swap')}; c['compound'] = []` (without `c['compound'] = []` the compound
+settings run too).
+
 ## Configure: `settings.py`
 
 | Setting | Now | Meaning |
@@ -59,8 +63,9 @@ c = settings(); c['datasets'] = c['datasets'][:3]; main(c)"
 | `DETECTORS` | IForest, LOF, MatrixProfile | names from TSB-AD's detector pools, run with their tuned hyperparameters |
 | `SEEDS` | 4286, 48608, 72078 | every run is repeated once per seed |
 | `CORRUPTION_SETTINGS` | 23 settings over white_noise, spikes, stuck (the other 6 types commented out) | the types to run and their parameter grids; every parameter has at least 3 values. `applicability` (`global`, `normal_only`, `anomalies_only`: which points are polluted) is swept like a parameter; without it a type uses its default (spikes `normal_only`, the rest `global`) |
-| `ORDERING_CONFIGS` (`enums/ordering.py`) | 14 enabled: P1-P5 (point swaps), D1 (point delays), S1-S5 (segment swaps), B1-B3 (delayed batches); D2, P6, S6, B4-B6 optional, LP/LS/LD legacy | the ordering-error configurations, each with an `id` and `family` / `mechanism` / `granularity`; the id is not stored, `config_id(pollution, params)` finds it, and two configurations may not share (pollution, params) |
-| `IMPUTATIONS` | `saits` | the PyPOTS imputers of the missing points (`pypots.imputation` class names in lower case: saits, brits, lerp, locf, mean, median, ...), each with its default settings and a separate run; only after `point_missing`, `burst_missing`, `gilbert_elliott` |
+| `ORDERING_CONFIGS` (`enums/ordering.py`) | 18 enabled: P1-P5 (point swaps), D1 (point delays), S1-S7 (segment swaps), B1-B3, B7, B8 (delayed batches); D2, P6, B4-B6 optional, LP/LS/LD legacy | the ordering-error configurations, each with an `id` and `family` / `mechanism` / `granularity`; the id is not stored, `config_id(pollution, params)` finds it, and two configurations may not share (pollution, params) |
+| `COMPOUND_CONFIGS` (`enums/compound.py`) | 12: NM1-NM4 (white_noise then point_missing), SM1-SM4 (spikes then point_missing), OM1-OM4 (delayed batches B1/B3 then gilbert_elliott), a 2x2 grid of low/high settings each | two pollutions in a row (`TSB_AD.quality.compound.pollute_steps`); every step is also a single setting (`compound_settings` warns otherwise), so the interaction Δ(A+B) − Δ(A) − Δ(B) can be measured. The first step uses the run's seed (the same pollution as the single run), the second another seed so that the two are independent. Stored with `pollution = 'compound'`, `params = {"steps": [...]}`, `applicability = 'per_step'`; `config_id` finds the id. Their `imputation_rmse` is against the clean series, so it also counts what the first step changed at the missing points |
+| `IMPUTATIONS` | `saits`, `lerp` | the PyPOTS imputers of the missing points (`pypots.imputation` class names in lower case: saits, brits, lerp, locf, mean, median, ...), each with its default settings and a separate run; only after `point_missing`, `burst_missing`, `gilbert_elliott` |
 
 `settings()` returns all of this as one dict; edit it (as in the small run above) to run a subset.
 
