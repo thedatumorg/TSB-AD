@@ -110,6 +110,7 @@ Multi_algo_HP_dict = {
 
 
 Optimal_Multi_algo_HP_dict = {
+    'DRkNN': {},
     'IForest': {'n_estimators': 25, 'max_features': 0.8},
     'LOF': {'n_neighbors': 50, 'metric': 'euclidean'},    
     'PCA': {'n_components': 0.25},        
@@ -336,6 +337,7 @@ Optimal_Uni_algo_HP_dict = {
                    'lr': 1e-4},
     'xLSTMAD': {'window_size': 50, 'lr': 0.001, 'embedding_dim': 40},
     'MMPAD': {'n_neighbor': 5},
+    'DRkNN': {},
     'Syntropic': {'weights': [2.0, 1.0, 0.5], 'k': 3, 'max_train_windows': 20000, 'time_rcd_win_size': 15000, 'time_rcd_batch_size': 64, 'device': 'cpu'},
     'CHARM': {"window_size": 128, "k": 3, "pointwise_agg": "mean", "stride": 1, "train_stride": 1, "min_window": 64},
     'StreamVAE': {'win_size': 100, 'latent_dim': 64, 'batch_size': 128, 'epochs': 50, 'patience': 10, 'lr': 1e-3, 'validation_size': 0.2, 'target_kl': 100.0, 'event_l1_weight': 1e-3},
