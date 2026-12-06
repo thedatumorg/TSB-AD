@@ -1,5 +1,6 @@
 
 Multi_algo_HP_dict = {
+    'SRSA': {'window_size': [2048], 'step_size': [512]},
     'IForest': {
         'n_estimators': [25, 50, 100, 150, 200],
         'max_features': [0.2, 0.4, 0.6, 0.8, 1.0]
@@ -110,6 +111,7 @@ Multi_algo_HP_dict = {
 
 
 Optimal_Multi_algo_HP_dict = {
+    'SRSA': {'window_size': 2048, 'step_size': 512},
     'IForest': {'n_estimators': 25, 'max_features': 0.8},
     'LOF': {'n_neighbors': 50, 'metric': 'euclidean'},    
     'PCA': {'n_components': 0.25},        
@@ -147,6 +149,7 @@ Optimal_Multi_algo_HP_dict = {
 
 
 Uni_algo_HP_dict = {
+    'SRSA': {'window_size': [2048], 'step_size': [512]},
     'Sub_IForest': {
         'periodicity': [1, 2, 3],
         'n_estimators': [25, 50, 100, 150, 200]
@@ -290,6 +293,7 @@ Uni_algo_HP_dict = {
 }
 
 Optimal_Uni_algo_HP_dict = {
+    'SRSA': {'window_size': 2048, 'step_size': 512},
     'Sub_IForest': {'periodicity': 1, 'n_estimators': 150},
     'IForest': {'n_estimators': 200},
     'Sub_LOF': {'periodicity': 2, 'n_neighbors': 30},

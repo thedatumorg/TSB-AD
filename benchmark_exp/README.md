@@ -40,3 +40,17 @@ Add one `Run_Custom_Detector.py`-style file in this folder (see `Run_Custom_Dete
 > 💡 Models are imported lazily inside `model_wrapper.py` (e.g. `from .models.Custom_AD import Custom_AD`), so a heavy or optional dependency only loads when its detector is actually selected.
 
 🪧 **How to contribute your algorithm to TSB-AD**: open a pull request to the `main` branch following the steps above. We will test and evaluate the algorithm and include it in our [leaderboard](https://thedatumorg.github.io/TSB-AD/).
+
+### Evaluate pretrained SRSA on TSB-AD-M
+
+SRSA uses the [16,000-step pretrained model](https://github.com/ayumurephael/SRSA/releases/tag/srsa-256-step16000-2016k-v1). The detector calibrates each channel's median and interquartile range on the filename-designated training prefix. It scores the full series with 2,048-point windows, a stride of 512, and a sigmoid applied to the mean overlapping point logits. It returns one continuous anomaly score per timestamp.
+
+From the repository root, with the TSB-AD-M CSVs under `Datasets/TSB-AD-M/`, run the following in a fresh output directory. The official runner skips score files that already exist.
+
+```bash
+pip install -e '.[srsa]'
+mkdir -p eval/srsa16k/metrics
+python benchmark_exp/Run_Detector_M.py --AD_Name SRSA --dataset_dir Datasets/TSB-AD-M --file_lsit Datasets/File_List/TSB-AD-M-Eva.csv --score_dir eval/srsa16k/scores --save_dir eval/srsa16k/metrics --save True
+```
+
+The detector downloads and verifies the weights on first use. For offline evaluation, set `TSB_AD_SRSA_WEIGHTS` to the downloaded `srsa-256-step16000.pt` file. The submitted reference scores use a CUDA H100 with BF16 matrix multiplication and FP32 state. CPU inference uses FP32.
