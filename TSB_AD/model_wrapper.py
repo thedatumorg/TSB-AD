@@ -6,9 +6,9 @@ from sklearn.preprocessing import MinMaxScaler
 from .utils.slidingWindows import find_length_rank
 
 Unsupervise_AD_Pool = ['FFT', 'SR', 'NORMA', 'Series2Graph', 'Sub_IForest', 'IForest', 'LOF', 'Sub_LOF', 'POLY', 'MatrixProfile', 'Sub_PCA', 'PCA', 'HBOS',
-                        'Sub_HBOS', 'KNN', 'Sub_KNN','KMeansAD', 'KMeansAD_U', 'KShapeAD', 'COPOD', 'CBLOF', 'COF', 'EIF', 'RobustPCA', 'MMPAD', 'Lag_Llama', 'TimesFM', 'Chronos', 'MOMENT_ZS', 'TSPulse_ZS', 'Time_RCD', 'HSF_U', 'HSF_Causal']
+                        'Sub_HBOS', 'KNN', 'Sub_KNN','KMeansAD', 'KMeansAD_U', 'KShapeAD', 'COPOD', 'CBLOF', 'COF', 'EIF', 'RobustPCA', 'MMPAD', 'Lag_Llama', 'TimesFM', 'Chronos', 'MOMENT_ZS', 'TSPulse_ZS', 'Time_RCD', 'HSF_U', 'HSF_Causal', 'TiFAD_ZS']
 Semisupervise_AD_Pool = ['Left_STAMPi', 'SAND', 'MCD', 'Sub_MCD', 'OCSVM', 'Sub_OCSVM', 'AutoEncoder', 'CNN', 'LSTMAD', 'TranAD', 'USAD', 'OmniAnomaly', 'PatchTST',
-                        'AnomalyTransformer', 'TimesNet', 'FITS', 'Donut', 'OFA', 'MOMENT_FT', 'M2N2', 'TSPulse_FT', 'xLSTMAD', 'CHARM', 'StreamVAE', 'HSF', 'PaAno_PAI', 'SHADE', 'TimeRCD_MAFT', 'AxonAD', 'VERITY_AD', 'Syntropic']
+                        'AnomalyTransformer', 'TimesNet', 'FITS', 'Donut', 'OFA', 'MOMENT_FT', 'M2N2', 'TSPulse_FT', 'xLSTMAD', 'CHARM', 'StreamVAE', 'HSF', 'PaAno_PAI', 'SHADE', 'TimeRCD_MAFT', 'AxonAD', 'VERITY_AD', 'Syntropic', 'TiFAD']
 
 def run_Unsupervise_AD(model_name, data, **kwargs):
     try:
@@ -624,6 +624,18 @@ def run_TimeRCD_MAFT(*args, **kwargs):
 def run_Syntropic(data_train, data_test, **kwargs):
     from .models.Syntropic import run_Syntropic_Semisupervised
     return run_Syntropic_Semisupervised(data_train, data_test, **kwargs).ravel()
+
+def run_TiFAD(data_train, data_test, **kwargs):
+    from .models.TiFAD import TiFAD
+    clf = TiFAD(mode="semi", **kwargs)
+    clf.fit(data_train)
+    return clf.decision_function(data_test).ravel()
+
+def run_TiFAD_ZS(data, **kwargs):
+    from .models.TiFAD import TiFAD
+    clf = TiFAD(mode="zero-shot", **kwargs)
+    clf.fit(data)
+    return clf.decision_function(data).ravel()
 
 def run_AxonAD(
         data_train, data_test, win_size=100, d_model=64, num_heads=4,
