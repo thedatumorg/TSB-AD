@@ -13,8 +13,8 @@ from .srsa_inference.model import AnomalyModel
 
 
 WEIGHTS_URL = (
-    "https://github.com/ayumurephael/SRSA/releases/download/"
-    "srsa-256-step16000-2016k-v1/srsa-256-step16000.pt"
+    "https://huggingface.co/ayumurephael/SRSA-256-step16000/resolve/"
+    "ae5837d89e66a0e1d1acc34e2209f7302ab606cf/srsa-256-step16000.pt"
 )
 WEIGHTS_SHA256 = "7349e86b9149233ec79e866035c85e32c636153a00181fe5634f934fb174f7aa"
 

@@ -43,7 +43,7 @@ Add one `Run_Custom_Detector.py`-style file in this folder (see `Run_Custom_Dete
 
 ### Evaluate pretrained SRSA on TSB-AD-M
 
-SRSA uses the [16,000-step pretrained model](https://github.com/ayumurephael/SRSA/releases/tag/srsa-256-step16000-2016k-v1). The detector calibrates each channel's median and interquartile range on the filename-designated training prefix. It scores the full series with 2,048-point windows, a stride of 512, and a sigmoid applied to the mean overlapping point logits. It returns one continuous anomaly score per timestamp.
+SRSA uses the [16,000-step pretrained model](https://huggingface.co/ayumurephael/SRSA-256-step16000/tree/ae5837d89e66a0e1d1acc34e2209f7302ab606cf). The full model has 29,509,059 parameters. The frozen anomaly detector loads 22,413,505 of them. The detector calibrates each channel's median and interquartile range on the filename-designated training prefix. It scores the full series with 2,048-point windows, a stride of 512, and a sigmoid applied to the mean overlapping point logits. It returns one continuous anomaly score per timestamp.
 
 From the repository root, with the TSB-AD-M CSVs under `Datasets/TSB-AD-M/`, run the following in a fresh output directory. The official runner skips score files that already exist.
 
@@ -53,4 +53,4 @@ mkdir -p eval/srsa16k/metrics
 python benchmark_exp/Run_Detector_M.py --AD_Name SRSA --dataset_dir Datasets/TSB-AD-M --file_lsit Datasets/File_List/TSB-AD-M-Eva.csv --score_dir eval/srsa16k/scores --save_dir eval/srsa16k/metrics --save True
 ```
 
-The detector downloads and verifies the weights on first use. For offline evaluation, set `TSB_AD_SRSA_WEIGHTS` to the downloaded `srsa-256-step16000.pt` file. The submitted reference scores use a CUDA H100 with BF16 matrix multiplication and FP32 state. CPU inference uses FP32.
+The detector downloads and verifies the weights on first use. For offline evaluation, download [srsa-256-step16000.pt](https://huggingface.co/ayumurephael/SRSA-256-step16000/resolve/ae5837d89e66a0e1d1acc34e2209f7302ab606cf/srsa-256-step16000.pt) and set `TSB_AD_SRSA_WEIGHTS` to its local path. The file's SHA-256 is `7349e86b9149233ec79e866035c85e32c636153a00181fe5634f934fb174f7aa`. The submitted reference scores use a CUDA H100 with BF16 matrix multiplication and FP32 state. CPU inference uses FP32.
