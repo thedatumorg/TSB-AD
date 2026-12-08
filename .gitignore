@@ -21,4 +21,5 @@ Datasets/TSB-AD-M/
 
 # experiment artifacts (keep the small metrics CSVs, drop scores/logs)
 benchmark_exp/eval/score/
+eval_results/scores/
 *.log
