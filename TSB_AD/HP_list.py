@@ -147,6 +147,11 @@ Optimal_Multi_algo_HP_dict = {
 
 
 Uni_algo_HP_dict = {
+    'OptiStreamAI': {
+        'k': [1, 3, 6],
+        'arma': [False, True],
+        'persist': [1, 3, 5]
+    },
     'Sub_IForest': {
         'periodicity': [1, 2, 3],
         'n_estimators': [25, 50, 100, 150, 200]
@@ -290,6 +295,7 @@ Uni_algo_HP_dict = {
 }
 
 Optimal_Uni_algo_HP_dict = {
+    'OptiStreamAI': {'k': 6, 'arma': True, 'persist': 1},
     'Sub_IForest': {'periodicity': 1, 'n_estimators': 150},
     'IForest': {'n_estimators': 200},
     'Sub_LOF': {'periodicity': 2, 'n_neighbors': 30},
