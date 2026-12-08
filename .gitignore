@@ -11,3 +11,14 @@ TSB_AD/models/KShapeAD_tslearn.py
 TSB_AD/main_M.py
 benchmark_exp/thresh/
 dist/
+
+# environment & downloaded data (never commit)
+.venv/
+venv/
+Datasets/TSB-AD-U/
+Datasets/TSB-AD-M/
+*.zip
+
+# experiment artifacts (keep the small metrics CSVs, drop scores/logs)
+benchmark_exp/eval/score/
+*.log
