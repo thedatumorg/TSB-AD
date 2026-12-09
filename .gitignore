@@ -23,3 +23,5 @@ Datasets/TSB-AD-M/
 benchmark_exp/eval/score/
 eval_results/scores/
 *.log
+# agent status (never commit)
+status.md
