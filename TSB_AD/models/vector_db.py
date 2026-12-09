@@ -45,8 +45,8 @@ class VectorDB:
         """Delete a collection (no-op if it does not exist)."""
         try:
             self.__chromaClient.delete_collection(name=f"{collectionName}_{dataset}")
-        except InvalidCollectionException:
-            pass
+        except Exception:
+            pass  # not found (any chroma exception variant) -> no-op
 
     def ingestTimeseries(self, context, metadata):
         """Z-score ``context`` and add it to the collection. Returns the new id."""

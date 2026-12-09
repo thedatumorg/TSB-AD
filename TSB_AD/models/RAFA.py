@@ -246,7 +246,7 @@ class RAFA(BaseDetector):
             if self._main_db is not None:
                 self._main_db.deleteCollection("RAFA", f"main_{run_id}")
             if self._aux_db is not None:
-                self._aux_db.deleteCollection("RAFA", f"aux_{run_id}")
+                self._aux_db.deleteCollection("RAFA", "aux")
         finally:
             if tmpdir is not None:
                 shutil.rmtree(tmpdir, ignore_errors=True)
