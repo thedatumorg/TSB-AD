@@ -141,10 +141,18 @@ class RAFA(BaseDetector):
         self._main_db.setCollection("RAFA", f"main_{run_id}")
 
         # ---- ingest training windows (the only fit-time work) --------------
-        # One pass: each window is ingested once, with full metadata attached
-        # at ingest time.  No per-file ground truth is available in this
-        # flow, so labels default to all-normal (0).
-        labels = np.zeros((self._windows.shape[0], W), dtype=int)
+        # One pass, full metadata (norm_mean / norm_std / anomaly_score)
+        # attached at ingest time.  ``anomaly_score`` = the window's
+        # **ground-truth** labels (window i = X[i:i+W] ⇒ label slice y[i:i+W]).
+        M = self._windows.shape[0]
+        if y is not None:
+            y = np.asarray(y, dtype=int).ravel()
+            if y.shape[0] >= M * W:
+                labels = np.stack([y[i : i + W] for i in range(M)])
+            else:
+                labels = np.zeros((M, W), dtype=int)
+        else:
+            labels = np.zeros((M, W), dtype=int)
         self._main_ids = self._ingest_main(self._main_db, self._windows, labels)
         return self
 
