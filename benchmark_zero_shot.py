@@ -6,7 +6,7 @@ import numpy as np, pandas as pd
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from TSB_AD.evaluation.metrics import get_metrics
 from TSB_AD.utils.slidingWindows import find_length_rank
-from TSB_AD.model_wrapper import run_Unsupervise_AD
+from TSB_AD.model_wrapper import run_Unsupervise_AD, run_Semisupervise_AD, Semisupervise_AD_Pool
 from TSB_AD.HP_list import Optimal_Uni_algo_HP_dict
 
 DEFAULT_MODELS = ['MOMENT_ZS', 'RAFA']
@@ -18,7 +18,12 @@ def work(filename, dataset_dir, hp, score_dir, model_name):
         label = df['Label'].astype(int).to_numpy()
         sw = find_length_rank(data[:, 0].reshape(-1, 1), rank=1)
         t0 = time.time()
-        score = np.asarray(run_Unsupervise_AD(model_name, data, **hp), dtype=float).ravel()
+        if model_name in Semisupervise_AD_Pool:
+            train_index = filename.split('.')[0].split('_')[-3]
+            data_train = data[:int(train_index), :]
+            score = np.asarray(run_Semisupervise_AD(model_name, data_train, data, **hp), dtype=float).ravel()
+        else:
+            score = np.asarray(run_Unsupervise_AD(model_name, data, **hp), dtype=float).ravel()
         if score.shape[0] != label.shape[0]:
             return {'file': filename, 'error': f'len mismatch {score.shape[0]} vs {label.shape[0]}'}
         np.save(os.path.join(score_dir, filename.split('.')[0] + '.npy'), score)

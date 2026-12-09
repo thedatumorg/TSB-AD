@@ -10,17 +10,25 @@ Responsibility split (matches the EEG design)
                            per-window ``norm_mean`` / ``norm_std`` and a stored
                            ``anomaly_score`` (a distance-only self-score, in the
                            role of the reference labels EEG ingestion stores
-                           offline).  No inference happens here.
-* ``decision_function`` -> the **inference** pass: for every window retrieve
+                           offline).  No inference happens here; the database
+                           is left on disk for later inference passes.
+* ``decision_function`` -> the **inference** pass (called separately, after
+                           ``fit``): for every window retrieve
                            from the main collection, combine the
                            retrieved-distance, retrieved-anomaly-score and
                            self-updating auxiliar-collection terms, and pad the
                            per-window scores back to per-timestep resolution.
 * ``close``             -> delete the main and auxiliar collections.
 
-The TSB-AD wrapper calls ``fit`` then reads ``decision_scores_``; to keep that
-contract while honouring the split, ``fit`` delegates the inference pass to
-``decision_function`` at the end and ``close`` tears the databases down.
+Usage (mirrors the EEG ingest/infer split)::
+
+    clf = RAFA(...)
+    clf.fit(train_windows)           # build the database (no scoring)
+    score = clf.decision_function(x) # score any series against that database
+    clf.close()                      # delete the databases
+
+The TSB-AD wrapper calls ``fit`` then ``decision_function`` and reads
+``decision_scores_``; ``close`` tears the databases down.
 """
 
 from __future__ import annotations
@@ -77,16 +85,18 @@ class RAFA(BaseDetector):
         self._aux_db = None
         self._run_id = None
         self._tmpdir = None
+        self._aux_dir = None
+        self._main_path = None
         self._n_samples = None
 
     def fit(self, X, y=None):
-        """Build the main collection from ``X`` (training), then score it.
+        """Build the main collection from ``X`` (training). Ingestion only.
 
         This method only *ingests* the training windows into the main
-        collection (windows + ``norm_mean`` / ``norm_std`` / ``anomaly_score``).
-        Scoring is deferred to :meth:`decision_function`, mirroring the EEG
-        split between ingestion and ``infer``.  The TSB-AD wrapper only exposes
-        ``fit`` + ``decision_scores_``, so the inference pass is triggered here.
+        collection (windows + ``norm_mean`` / ``norm_std`` / ``anomaly_score``)
+        and leaves the database on disk.  Scoring is a separate call to
+        :meth:`decision_function`, mirroring the EEG split between ingestion
+        and ``infer``.  Call :meth:`close` when done to delete the databases.
         """
         self.close()  # drop any previous databases before starting fresh
         self._closed = False
@@ -107,13 +117,7 @@ class RAFA(BaseDetector):
         # the reference labels that EEG ingestion stores offline.
         ids, anomaly_scores = self._ingest_main(self._main_db, self._windows)
         self._main_ids = ids
-
-        # ---- inference pass (retrieve + auxiliar + pad) --------------------
-        try:
-            self.decision_scores_ = self.decision_function(X)
-        finally:
-            self.close()  # delete main + auxiliar databases once inference is done
-        return self._process_decision_scores()
+        return self
 
     def _ingest_main(self, main_db, windows):
         """Ingest ``windows`` (M x W) into ``main_db``; return (ids, boot scores).
@@ -142,30 +146,95 @@ class RAFA(BaseDetector):
         main_db.updateEntries(ids, windows, metadatas)
         return ids, boot
 
-    def decision_function(self, X):
-        """Inference: score ``X`` against the main collection with the auxiliar
-        self-updating term, then pad to per-timestep resolution.
+    def decision_function(self, X=None):
+        """Inference: score windows against the main collection with the
+        auxiliar self-updating term, then pad to per-timestep resolution.
 
-        Returns a per-timestep score array of length ``self._n_samples``.
-        The databases are *not* deleted here; call :meth:`close` for that.
+        Parameters
+        ----------
+        X : array-like, optional
+            Query series.  When ``None`` (default) the windows stored by
+            :meth:`fit` are scored — the zero-shot self-scoring pass.  When a
+            new series is given it is windowed and scored against the
+            ingested database.
+
+        Returns a per-timestep score array (also stored in
+        ``decision_scores_``).  The databases are *not* deleted here; call
+        :meth:`close` for that.
         """
-        windows = np.asarray(X, dtype=float).ravel()
-        if self._windows is not None:
+        if self._main_db is None or self._closed:
+            raise RuntimeError("RAFA.decision_function: no database built — call fit() first")
+
+        if X is None:
             windows = self._windows
-        n_samples = self._n_samples or len(np.asarray(X).ravel())
+            n_samples = self._n_samples
+        else:
+            X = np.asarray(X, dtype=float).ravel()
+            windows = np.asarray(Window(window=int(self.slidingWindow)).convert(X), dtype=float)
+            n_samples = X.shape[0]
 
         aux_db = self._aux_db if self._aux_db is not None else self._open_aux()
         self._aux_count = 0
-        window_scores = self._infer_pass(windows, self._main_db, aux_db, self._main_ids)
+        if X is None:
+            # Zero-shot self-scoring pass over the ingested windows: self-exclude
+            # each window from its own neighbours via its stored id.
+            ids = self._main_ids
+        else:
+            # Test windows are not present in the main DB, so no self-exclusion
+            # applies.  Pass non-matching sentinels (correct length) to the
+            # retrieval loop; see _infer_pass for the self-exclusion logic.
+            ids = ["__rafa_query__"] * len(windows)
+        window_scores = self._infer_pass(windows, self._main_db, aux_db, ids)
 
-        self._decision_scores = self._pad_to_full(window_scores.mean(axis=1), n_samples)
-        return self._decision_scores
+        self.decision_scores_ = self._pad_to_full(window_scores.mean(axis=1), n_samples)
+        return self.decision_scores_
 
     def _open_aux(self):
         if self._aux_db is None:
-            self._aux_db = VectorDB(path=self._tmpdir)
-            self._aux_db.setCollection("RAFA", f"aux_{self._run_id}")
+            self._aux_dir = tempfile.mkdtemp(prefix="rafa_aux_")
+            self._aux_db = VectorDB(path=self._aux_dir)
+            self._aux_db.setCollection("RAFA", "aux")
         return self._aux_db
+
+    def build_database(self, windows, main_path):
+        """Build a **persistent** main collection from pre-windowed data.
+
+        Zero-shot UCR flow: ingest a pool of (z-scored) windows sampled across
+        the whole UCR sub-dataset corpus into a main DB that stays on disk at
+        ``main_path``.  Each window carries ``norm_mean`` / ``norm_std`` and a
+        distance-only ``anomaly_score`` (see :meth:`_ingest_main`).
+
+        ``fit`` on per-file data is NOT used; the inference pass
+        (:meth:`decision_function`) is called per dataset with ``close_aux``
+        tearing down only the self-updating auxiliar collection between files.
+        """
+        import os
+        self.close_aux()
+        windows = np.asarray(windows, dtype=float)
+        main_path = os.path.abspath(main_path)
+        os.makedirs(main_path, exist_ok=True)
+        self._main_path = main_path
+        self._tmpdir = None  # persistent: do not rmtree on close()
+        self._run_id = "ucr"
+        self._main_db = VectorDB(path=main_path)
+        self._main_db.setCollection("RAFA", "main_ucr")
+        ids, _boot = self._ingest_main(self._main_db, windows)
+        self._main_ids = ids
+        self._windows = windows
+        self._closed = False
+        return self
+
+    def close_aux(self):
+        """Delete only the self-updating auxiliar collection (keep main)."""
+        try:
+            if self._aux_db is not None:
+                self._aux_db.deleteCollection("RAFA", "aux")
+        finally:
+            if self._aux_dir is not None:
+                shutil.rmtree(self._aux_dir, ignore_errors=True)
+            self._aux_db = None
+            self._aux_dir = None
+            self._aux_count = 0
 
     def close(self):
         """Delete the main and auxiliar collections. Idempotent."""
@@ -181,9 +250,12 @@ class RAFA(BaseDetector):
         finally:
             if tmpdir is not None:
                 shutil.rmtree(tmpdir, ignore_errors=True)
+            if self._aux_dir is not None:
+                shutil.rmtree(self._aux_dir, ignore_errors=True)
             self._main_db = None
             self._aux_db = None
             self._tmpdir = None
+            self._aux_dir = None
             self._run_id = None
             self._closed = True
 
