@@ -136,8 +136,22 @@ class RAFA(BaseDetector):
         self._main_persistent = False
         X = np.asarray(X, dtype=float).ravel()
         self._n_samples = X.shape[0]
+        n = X.shape[0]
         W = int(self.slidingWindow)
+        # Robustness: when the training series is shorter than the window, the
+        # sliding-window view cannot be built (Window.convert raises) and Chroma
+        # cannot index fewer than 2 vectors.  Shrink the window to the largest
+        # value that still yields >= 2 windows, clamped to the training length.
+        if n < W:
+            W = max(2, min(W, n - 1))
+        self._train_window = W
         self._windows = np.asarray(Window(window=W).convert(X), dtype=float)
+        if self._windows.shape[0] < 2:
+            raise ValueError(
+                f"RAFA.fit: training series has only {n} samples, too short to "
+                f"build a vector database (needs >= 2 windows of width "
+                f"{W}). Use a longer training split or a smaller `slidingWindow`."
+            )
 
         tmpdir = tempfile.mkdtemp(prefix="rafa_")
         run_id = str(uuid.uuid4())[:8]
@@ -208,7 +222,13 @@ class RAFA(BaseDetector):
             n_samples = self._n_samples
         else:
             X = np.asarray(X, dtype=float).ravel()
-            windows = np.asarray(Window(window=int(self.slidingWindow)).convert(X), dtype=float)
+            # Score the query against the *training* window width (adapted in
+            # fit) so retrieval matches the ingested vector dimension.
+            W = int(getattr(self, "_train_window", self.slidingWindow))
+            n = X.shape[0]
+            if n < W:
+                W = max(2, min(W, n - 1))
+            windows = np.asarray(Window(window=W).convert(X), dtype=float)
             n_samples = X.shape[0]
 
         if self.use_aux_score:
@@ -227,7 +247,7 @@ class RAFA(BaseDetector):
             ids = ["__rafa_query__"] * len(windows)
         window_scores = self._infer_pass(windows, self._main_db, aux_db, ids)
 
-        self.decision_scores_ = self._pad_to_full(window_scores.mean(axis=1), n_samples)
+        self.decision_scores_ = self._pad_to_full(window_scores.mean(axis=1), n_samples, W)
         return self.decision_scores_
 
     def _open_aux(self):
@@ -480,9 +500,9 @@ class RAFA(BaseDetector):
         arr = np.asarray(arr, dtype=float)
         return (arr - arr.mean()) / (arr.std() + 1e-6)
 
-    def _pad_to_full(self, window_scores, n_samples):
+    def _pad_to_full(self, window_scores, n_samples, W=None):
         """Pad window scores (M,) back to a per-timestep vector (n_samples,)."""
-        W = self.slidingWindow
+        W = int(W if W is not None else self.slidingWindow)
         head = math.ceil((W - 1) / 2)
         tail = (W - 1) // 2
         out = np.array(

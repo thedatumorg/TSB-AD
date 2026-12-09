@@ -102,9 +102,20 @@ class VectorDB:
         self.__collection.delete(ids=idsToDelete)
 
     def queryTimeseries(self, query, k=1):
-        """Query ``k`` nearest windows (L2) and return vectors, scores, metadata."""
+        """Query ``k`` nearest windows (L2) and return vectors, scores, metadata.
+
+        ``k`` is clamped to the collection size (``count - 1``, min 1): asking
+        HNSW for as many / more results than it stores raises
+        ``"Cannot return the results in a contiguous 2D array. Probably ef or
+        M is too small"`` — which breaks small collections (few training
+        windows) and the auxiliar self-updating DB (1-2 entries).
+        """
         query = np.asarray(query, dtype=float).ravel()
         query = (query - query.mean()) / (query.std() + 1e-6)
+        count = int(self.__collection.count())
+        if count <= 0:
+            raise ValueError("queryTimeseries: collection is empty (0 vectors)")
+        k = max(1, min(int(k), count - 1 if count > 1 else 1))
         queried = self.__collection.query(
             n_results=k,
             query_embeddings=[query.tolist()],
