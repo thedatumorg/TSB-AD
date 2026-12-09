@@ -219,17 +219,22 @@ def run_KNN(data, slidingWindow=1, n_neighbors=10, method='largest', n_jobs=1):
     score = clf.decision_scores_
     return score.ravel()
 
-def run_RAFA(data_train, data_test, slidingWindow=100, n_neighbors=1, max_distance=1.0, n_jobs=1):
+def run_RAFA(data_train, data_test, slidingWindow=100, n_neighbors=1, max_distance=1.0, n_jobs=1,
+             use_distance_score=True, use_anomaly_score=True, use_aux_score=False):
     from .models.RAFA import RAFA
     clf = RAFA(slidingWindow=slidingWindow, n_neighbors=n_neighbors,
-               max_distance=max_distance, n_jobs=n_jobs)
+               max_distance=max_distance, n_jobs=n_jobs,
+               use_distance_score=use_distance_score,
+               use_anomaly_score=use_anomaly_score,
+               use_aux_score=use_aux_score)
     clf.fit(data_train)                        # ingest the training windows into the database
     score = clf.decision_function(data_test)   # score the test series against that database
     clf.close()                                # delete the databases
     return score.ravel()
 
 def run_RAFA_ZS(data, slidingWindow=100, n_neighbors=1, max_distance=1.0, n_jobs=1,
-                ingest_dir=None, ingest_db=None):
+                ingest_dir=None, ingest_db=None,
+                use_distance_score=True, use_anomaly_score=True, use_aux_score=False):
     from .models.RAFA import RAFA
     if ingest_dir is None:
         repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -238,7 +243,10 @@ def run_RAFA_ZS(data, slidingWindow=100, n_neighbors=1, max_distance=1.0, n_jobs
     # never called in zero-shot. Only inference (decision_function) is run.
     clf = RAFA(slidingWindow=slidingWindow, n_neighbors=n_neighbors,
                max_distance=max_distance, n_jobs=n_jobs,
-               ingest_dir=ingest_dir, ingest_db=ingest_db)
+               ingest_dir=ingest_dir, ingest_db=ingest_db,
+               use_distance_score=use_distance_score,
+               use_anomaly_score=use_anomaly_score,
+               use_aux_score=use_aux_score)
     score = clf.decision_function(data)  # inference only
     clf.close()                          # keeps persistent UCR main DB; drops aux
     return score.ravel()

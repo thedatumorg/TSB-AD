@@ -81,8 +81,10 @@ class RAFA(BaseDetector):
                  n_jobs=1, database_max_distance=1.5, max_size_collection=1_000_000,
                  k_auxiliar_db=1, contamination=0.1,
                  ingest_dir=None, ingest_db=None,
-                 max_windows=10_000, seed=2024,
-                 force_rebuild=False):
+                 max_windows=1_000_000, min_anomaly_rate=0.05, seed=2024,
+                 force_rebuild=False,
+                 use_distance_score=True, use_anomaly_score=True,
+                 use_aux_score=False):
         """Zero-shot UCR mode: when ``ingest_dir`` is given, the UCR corpus is
         ingested into a **persistent** main collection *at construction time*
         (never via ``fit``).  ``fit`` is not used at all in that flow; only
@@ -101,8 +103,12 @@ class RAFA(BaseDetector):
         self.max_size_collection = max_size_collection
         self.k_auxiliar_db = k_auxiliar_db
         self.max_windows = int(max_windows)
+        self.min_anomaly_rate = float(min_anomaly_rate)
         self.seed = int(seed)
         self.force_rebuild = bool(force_rebuild)
+        self.use_distance_score = bool(use_distance_score)
+        self.use_anomaly_score = bool(use_anomaly_score)
+        self.use_aux_score = bool(use_aux_score)
         self._aux_count = 0
         self._closed = False
         self._main_db = None
@@ -166,16 +172,17 @@ class RAFA(BaseDetector):
         database being built, no second pass.
         """
         M, W = windows.shape
-        ids = []
-        for i in range(M):
-            w = windows[i]
-            meta = {
-                "norm_mean": float(w.mean()),
-                "norm_std": float(w.std()),
+        means = windows.mean(axis=1)
+        stds = windows.std(axis=1)
+        metas = [
+            {
+                "norm_mean": float(means[i]),
+                "norm_std": float(stds[i]),
                 "anomaly_score": ",".join(str(int(v)) for v in labels[i]),
             }
-            ids.append(main_db.ingestTimeseries(w, meta))
-        return ids
+            for i in range(M)
+        ]
+        return main_db.ingestTimeseriesBatch(windows, metas)
 
     def decision_function(self, X=None):
         """Inference: score windows against the main collection with the
@@ -204,8 +211,11 @@ class RAFA(BaseDetector):
             windows = np.asarray(Window(window=int(self.slidingWindow)).convert(X), dtype=float)
             n_samples = X.shape[0]
 
-        aux_db = self._aux_db if self._aux_db is not None else self._open_aux()
-        self._aux_count = 0
+        if self.use_aux_score:
+            aux_db = self._aux_db if self._aux_db is not None else self._open_aux()
+            self._aux_count = 0
+        else:
+            aux_db = None
         if X is None:
             # Zero-shot self-scoring pass over the ingested windows: self-exclude
             # each window from its own neighbours via its stored id.
@@ -253,11 +263,15 @@ class RAFA(BaseDetector):
         if os.path.exists(ready):
             if not self.force_rebuild:
                 return  # persistent DB already built and ready — reuse it
-            # force_rebuild: wipe the whole DB dir and re-ingest from scratch
+            # force_rebuild: close the live client FIRST (its sqlite handle
+            # must be released and the path-keyed Chroma cache evicted before
+            # the file is removed — otherwise every subsequent write lands on
+            # a dead fd → "readonly database"), then wipe the whole DB dir
+            # and re-ingest from scratch.
+            main_db = self._main_db
             self.close()
-            self._closed = False
-            self._tmpdir = None
-            self._main_persistent = True
+            if main_db is not None:
+                main_db.close()
             shutil.rmtree(self._main_path, ignore_errors=True)
             os.makedirs(self._main_path, exist_ok=True)
             self._main_db = VectorDB(path=self._main_path)
@@ -279,40 +293,96 @@ class RAFA(BaseDetector):
             json.dump({"n_windows": windows.shape[0], "slidingWindow": self.slidingWindow}, fh)
 
     def _build_ucr_pool(self, dataset_dir, ucr_files):
-        """Sample exactly ``max_windows`` random sliding windows from UCR files.
+        """Sample ``max_windows`` sliding windows from the UCR corpus,
+        guaranteeing at least ``min_anomaly_rate`` of them are anomalous.
 
-        Infinite loop: each iteration picks **one** window — a random file, a
-        random start position ``start`` in ``[0, n - W]`` — and appends the
-        window ``x[start : start + W]`` together with its ground-truth labels
-        ``label[start : start + W]`` (the CSV ``Label`` column).  No batching,
-        no fixed pass count, no replacement tricks.
+        The pool anomaly rate is **exactly** ``min_anomaly_rate`` (ceil'd so
+        it is never below it), *regardless of the corpus anomaly rate*:
+        ``ceil(min_anomaly_rate * N)`` slots are filled with **anomalous**
+        windows (>=1 anomalous timestep in their ground-truth ``Label``
+        slice) drawn **with replacement** from the corpus' ~67k anomalous
+        windows, and the remaining slots with normal windows (also with
+        replacement).  The old acceptance-sampling scheme capped the rate at
+        the corpus rate (~0.4%) and could not reach 5%; oversampling
+        anomalous windows with replacement is what makes a 5% pool possible.
+        Fully vectorized (no per-window Python loop).
         """
         rng = np.random.default_rng(self.seed)
         W = int(self.slidingWindow)
 
-        # Load the UCR corpus once (file -> (series, labels)).
-        corpus = []
+        # Load the UCR corpus once: per file (x, n_windows, lab).
+        xs, labs, flags, nlist = [], [], [], []
         for fname in ucr_files:
             try:
                 df = pd.read_csv(os.path.join(dataset_dir, fname)).dropna()
                 x = df.iloc[:, 0].values.astype(float).ravel()
-                lab = df.iloc[:, 1].values.astype(int).ravel()
+                lab = df.iloc[:, 1].values.astype(np.uint8).ravel()
             except Exception:
                 continue
-            if len(x) >= W and len(lab) >= W:
-                corpus.append((x, lab))
-        if not corpus:
+            if len(x) < W or len(lab) < W:
+                continue
+            n = len(x) - W + 1
+            xs.append(x)
+            labs.append(lab)
+            # precomputed: anomalous[t] = window starting at t contains >=1 anomalous pt
+            flags.append(np.asarray(np.lib.stride_tricks.sliding_window_view(lab, W).any(axis=1)))
+            nlist.append(n)
+        if not xs:
             raise RuntimeError(f"No usable UCR files (length >= {W}) under {dataset_dir}")
+        file_bounds = np.cumsum(nlist)
+        total_windows = int(file_bounds[-1])
+        # One big bool array (length total_windows): window t (flat) has >=1
+        # anomalous timestep.  Flat indexing makes the accept-loop pure numpy.
+        all_flags = np.concatenate(flags)
+        p_anom = float(all_flags.sum()) / total_windows
+        N = int(self.max_windows)
+        if N <= 0:
+            raise RuntimeError(f"max_windows must be > 0, got {N}")
+        # Exactly ceil(min_anomaly_rate * N) anomalous slots (>= min rate),
+        # the rest normal — both drawn with replacement, independent of the
+        # corpus rate.
+        k_anom = int(np.ceil(self.min_anomaly_rate * N))
+        if k_anom > N:
+            raise RuntimeError(
+                f"min_anomaly_rate={self.min_anomaly_rate} * N={N} exceeds N"
+            )
+        anom_idx = np.nonzero(all_flags)[0]
+        norm_idx = np.nonzero(~all_flags)[0]
+        if anom_idx.size == 0 or norm_idx.size == 0:
+            raise RuntimeError(
+                f"UCR corpus must contain both anomalous ({anom_idx.size}) "
+                f"and normal ({norm_idx.size}) windows"
+            )
+        flat = np.concatenate(
+            [
+                rng.choice(anom_idx, size=k_anom, replace=True),
+                rng.choice(norm_idx, size=N - k_anom, replace=True),
+            ]
+        )
+        rng.shuffle(flat)
+        offsets = np.concatenate([[0], file_bounds[:-1]])
+        fidx = np.searchsorted(file_bounds, flat, side="right")
+        local = flat - offsets[fidx]
 
-        pool_w, pool_l = [], []
-        while len(pool_w) < self.max_windows:
-            x, lab = corpus[int(rng.integers(len(corpus)))]
-            start = int(rng.integers(0, len(x) - W + 1))
-            pool_w.append(x[start : start + W])
-            pool_l.append(lab[start : start + W])
-
-        return (np.asarray(pool_w[: self.max_windows], dtype=float),
-                np.asarray(pool_l[: self.max_windows], dtype=int))
+        # Resolve the (N, W) window and label matrices in one vectorized
+        # gather per file (corpus data already loaded in the pass above).
+        windows = np.empty((N, W), dtype=float)
+        labels = np.empty((N, W), dtype=np.uint8)
+        for f in range(len(xs)):
+            sel = np.nonzero(fidx == f)[0]
+            if sel.size:
+                t = local[sel]
+                windows[sel] = np.lib.stride_tricks.sliding_window_view(xs[f], W)[t]
+                labels[sel] = np.lib.stride_tricks.sliding_window_view(labs[f], W)[t]
+        rate = float(k_anom) / N
+        print(
+            f"[RAFA] UCR pool: {N:,} windows, anomaly window rate "
+            f"{rate:.4f} (target >= {self.min_anomaly_rate:.4f}; "
+            f"corpus {p_anom:.4%}, {anom_idx.size:,} anomalous oversampled "
+            f"with replacement)",
+            flush=True,
+        )
+        return windows, labels
 
     def close(self):
         """Clean up the databases. Idempotent.
@@ -372,24 +442,31 @@ class RAFA(BaseDetector):
             count = float(mask.sum())
             queried = (retrieved * mask[:, None]).sum(axis=0) / count if count > 0 else retrieved[0]
 
-            terms = [np.abs(ts - queried)]
-            ras = self._retrieved_anomaly_score(q_meta, q_scores, W)
-            if ras is not None:
-                terms.append(ras)
-            aux = self._auxiliar_score(ts, aux_db, ids[i], aux_count)
-            if aux is not None:
-                terms.append(aux)
+            terms = []
+            if self.use_distance_score:
+                terms.append(np.abs(ts - queried))
+            if self.use_anomaly_score:
+                ras = self._retrieved_anomaly_score(q_meta, q_scores, W)
+                if ras is not None:
+                    terms.append(ras)
+            if self.use_aux_score:
+                aux = self._auxiliar_score(ts, aux_db, ids[i], aux_count)
+                if aux is not None:
+                    terms.append(aux)
+            if not terms:
+                terms.append(np.zeros(W))
 
             combined = np.mean(np.stack(terms, axis=0), axis=0)
             combined = np.maximum(combined, 0.0)  # ReLU
             scores[i] = combined
 
-            if aux_count >= self.max_size_collection:
-                aux_db.deleteRandomEntry(1)
-                aux_count -= 1
-            if float(combined.max()) < self.database_max_distance:
-                aux_db.ingestTimeseries(ts, {"collection": "aux"})
-                aux_count += 1
+            if self.use_aux_score:
+                if aux_count >= self.max_size_collection:
+                    aux_db.deleteRandomEntry(1)
+                    aux_count -= 1
+                if float(combined.max()) < self.database_max_distance:
+                    aux_db.ingestTimeseries(ts, {"collection": "aux"})
+                    aux_count += 1
 
         return scores
 
