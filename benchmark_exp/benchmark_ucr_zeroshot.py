@@ -30,32 +30,50 @@ random.seed(seed)
 np.random.seed(seed)
 
 
+def _random_windows(path, W, take, rng):
+    """Return `take` uniformly random sliding windows from one CSV file."""
+    df = pd.read_csv(path).dropna()
+    x = df.iloc[:, 0:-1].values.astype(float).ravel()
+    if len(x) < W:
+        return None
+    wins = np.asarray(Window(window=W).convert(x), dtype=float)
+    choice = rng.choice(len(wins), size=take, replace=False)
+    return wins[choice]
+
+
 def build_ucr_pool(dataset_dir, ucr_files, W, max_windows=10000,
                    per_file_cap=200, seed=2024):
-    """Sample <=max_windows sliding windows spread across the UCR sub-datasets."""
+    """Fill a pool with exactly max_windows sliding windows from the UCR files.
+
+    While the pool is not full: go through the UCR files in random order and
+    take up to per_file_cap random windows from each one.  Keeps going until
+    len(pool) == max_windows (the UCR corpus has ~45k candidate windows at
+    cap=200, so one pass normally suffices).
+    """
     rng = np.random.default_rng(seed)
-    order = list(range(len(ucr_files)))
-    rng.shuffle(order)
     pool = []
-    for idx in order:
-        if len(pool) >= max_windows:
-            break
-        path = os.path.join(dataset_dir, ucr_files[idx])
-        try:
-            df = pd.read_csv(path).dropna()
-        except Exception:
-            continue
-        x = df.iloc[:, 0:-1].values.astype(float).ravel()
-        if len(x) < W:
-            continue
-        wins = np.asarray(Window(window=W).convert(x), dtype=float)
-        need = max_windows - len(pool)
-        take = min(len(wins), per_file_cap, need)
-        choice = rng.choice(len(wins), size=take, replace=False)
-        pool.append(wins[choice])
-    if not pool:
-        raise RuntimeError("No UCR windows could be sampled for the main DB")
-    return np.vstack(pool)[:max_windows]
+    passes = 0
+    while len(pool) < max_windows and passes < 10:
+        passes += 1
+        order = list(ucr_files)
+        rng.shuffle(order)
+        for fname in order:
+            if len(pool) >= max_windows:
+                break
+            need = max_windows - len(pool)
+            try:
+                chunk = _random_windows(os.path.join(dataset_dir, fname),
+                                       W, min(need, per_file_cap), rng)
+            except Exception:
+                continue
+            if chunk is not None:
+                pool.append(chunk)
+    arr = np.vstack(pool)[:max_windows]
+    if len(arr) < max_windows:
+        raise RuntimeError(
+            f"UCR pool under-filled: {len(arr)}/{max_windows} windows "
+            f"(not enough candidate windows in {len(ucr_files)} UCR files?)")
+    return arr
 
 
 def main():
