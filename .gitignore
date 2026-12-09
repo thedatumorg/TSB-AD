@@ -22,6 +22,9 @@ Datasets/TSB-AD-M/
 # experiment artifacts (keep the small metrics CSVs, drop scores/logs)
 benchmark_exp/eval/score/
 eval_results/scores/
+benchmark_exp/eval/db/
+eval_results_v2/
+eval_results_v3/
 *.log
 # agent status (never commit)
 status.md

@@ -34,11 +34,13 @@ The TSB-AD wrapper calls ``fit`` then ``decision_function`` and reads
 from __future__ import annotations
 
 import math
+import os
 import shutil
 import tempfile
 import uuid
 
 import numpy as np
+import pandas as pd
 
 from .base import BaseDetector
 from .feature import Window
@@ -68,9 +70,23 @@ class RAFA(BaseDetector):
         Prior estimate of anomaly proportion for ``labels_`` / ``threshold_``.
     """
 
+    _shared_main_db = {}
+
+    @property
+    def _default_ingest_db(self):
+        return os.path.join(os.path.dirname(__file__), "..", "..",
+                            "benchmark_exp", "eval", "db", "RAFA_UCR_main")
+
     def __init__(self, slidingWindow=100, n_neighbors=5, max_distance=1.0,
                  n_jobs=1, database_max_distance=1.5, max_size_collection=1_000_000,
-                 k_auxiliar_db=1, contamination=0.1):
+                 k_auxiliar_db=1, contamination=0.1,
+                 ingest_dir=None, ingest_db=None,
+                 max_windows=10_000, per_file_cap=200, seed=2024):
+        """Zero-shot UCR mode: when ``ingest_dir`` is given, the UCR corpus is
+        ingested into a **persistent** main collection *at construction time*
+        (never via ``fit``).  ``fit`` is not used at all in that flow; only
+        ``decision_function`` (inference) is called afterwards.
+        """
         super().__init__(contamination=contamination)
         self.slidingWindow = slidingWindow
         self.n_neighbors = n_neighbors
@@ -79,15 +95,21 @@ class RAFA(BaseDetector):
         self.database_max_distance = database_max_distance
         self.max_size_collection = max_size_collection
         self.k_auxiliar_db = k_auxiliar_db
+        self.max_windows = int(max_windows)
+        self.per_file_cap = int(per_file_cap)
+        self.seed = int(seed)
         self._aux_count = 0
         self._closed = False
         self._main_db = None
         self._aux_db = None
+        self._main_persistent = False
         self._run_id = None
         self._tmpdir = None
         self._aux_dir = None
         self._main_path = None
         self._n_samples = None
+        if ingest_dir is not None:
+            self._init_ingest(ingest_dir, ingest_db)
 
     def fit(self, X, y=None):
         """Build the main collection from ``X`` (training). Ingestion only.
@@ -100,6 +122,7 @@ class RAFA(BaseDetector):
         """
         self.close()  # drop any previous databases before starting fresh
         self._closed = False
+        self._main_persistent = False
         X = np.asarray(X, dtype=float).ravel()
         self._n_samples = X.shape[0]
         W = int(self.slidingWindow)
@@ -196,54 +219,97 @@ class RAFA(BaseDetector):
             self._aux_db.setCollection("RAFA", "aux")
         return self._aux_db
 
-    def build_database(self, windows, main_path):
-        """Build a **persistent** main collection from pre-windowed data.
+    # ------------------------------------------------------------------ #
+    # Zero-shot UCR ingestion (happens at construction, NEVER via fit())  #
+    # ------------------------------------------------------------------ #
+    def _init_ingest(self, ingest_dir, ingest_db=None):
+        """Ingest the UCR corpus into a **persistent** main collection.
 
-        Zero-shot UCR flow: ingest a pool of (z-scored) windows sampled across
-        the whole UCR sub-dataset corpus into a main DB that stays on disk at
-        ``main_path``.  Each window carries ``norm_mean`` / ``norm_std`` and a
-        distance-only ``anomaly_score`` (see :meth:`_ingest_main`).
-
-        ``fit`` on per-file data is NOT used; the inference pass
-        (:meth:`decision_function`) is called per dataset with ``close_aux``
-        tearing down only the self-updating auxiliar collection between files.
+        Called from ``__init__`` when ``ingest_dir`` is given.  If a ready
+        marker exists at ``ingest_db``, re-attach to the existing persistent
+        DB; otherwise build the UCR pool of windows and ingest it once.
+        ``fit`` is NOT used in this flow — only ``decision_function``.
         """
-        import os
-        self.close_aux()
-        windows = np.asarray(windows, dtype=float)
-        main_path = os.path.abspath(main_path)
-        os.makedirs(main_path, exist_ok=True)
-        self._main_path = main_path
-        self._tmpdir = None  # persistent: do not rmtree on close()
+        import glob
+        import json
+
+        self._main_path = os.path.abspath(ingest_db or self._default_ingest_db)
+        os.makedirs(self._main_path, exist_ok=True)
+        self._tmpdir = None          # persistent: close() must not rmtree
         self._run_id = "ucr"
-        self._main_db = VectorDB(path=main_path)
+        self._main_persistent = True # close() must not delete the shared main DB
+        self._main_db = VectorDB(path=self._main_path)
         self._main_db.setCollection("RAFA", "main_ucr")
+
+        ready = os.path.join(self._main_path, "RAFA_ucr_ready.json")
+        if os.path.exists(ready):
+            return  # persistent DB already built and ready
+
+        ucr_files = sorted(
+            os.path.basename(p) for p in glob.glob(os.path.join(ingest_dir, "*UCR*.csv"))
+        )
+        if not ucr_files:
+            raise RuntimeError(f"No UCR files found under {ingest_dir}")
+
+        windows = self._build_ucr_pool(ingest_dir, ucr_files)
         ids, _boot = self._ingest_main(self._main_db, windows)
         self._main_ids = ids
         self._windows = windows
+        self._n_samples = windows.shape[0]
         self._closed = False
-        return self
 
-    def close_aux(self):
-        """Delete only the self-updating auxiliar collection (keep main)."""
-        try:
-            if self._aux_db is not None:
-                self._aux_db.deleteCollection("RAFA", "aux")
-        finally:
-            if self._aux_dir is not None:
-                shutil.rmtree(self._aux_dir, ignore_errors=True)
-            self._aux_db = None
-            self._aux_dir = None
-            self._aux_count = 0
+        with open(ready, "w") as fh:
+            json.dump({"n_windows": windows.shape[0], "slidingWindow": self.slidingWindow}, fh)
+
+    def _build_ucr_pool(self, dataset_dir, ucr_files):
+        """Sample exactly ``max_windows`` random sliding windows from UCR files.
+
+        Repeats shuffled passes over the files (``per_file_cap`` windows each)
+        until the pool is full.
+        """
+        rng = np.random.default_rng(self.seed)
+        W = int(self.slidingWindow)
+        pool = []
+        for _pass in range(10):
+            order = list(ucr_files)
+            rng.shuffle(order)
+            for fname in order:
+                if len(pool) >= self.max_windows:
+                    break
+                need = min(self.max_windows - len(pool), self.per_file_cap)
+                try:
+                    df = pd.read_csv(os.path.join(dataset_dir, fname)).dropna()
+                    x = df.iloc[:, 0:-1].values.astype(float).ravel()
+                    if len(x) < W:
+                        continue
+                    wins = np.asarray(Window(window=W).convert(x), dtype=float)
+                    choice = rng.choice(len(wins), size=need, replace=False)
+                    pool.append(wins[choice])
+                except Exception:
+                    continue
+            if len(pool) >= self.max_windows:
+                break
+        arr = np.vstack(pool)[: self.max_windows]
+        if len(arr) < self.max_windows:
+            raise RuntimeError(
+                f"UCR pool under-filled: {len(arr)}/{self.max_windows} windows"
+            )
+        return arr
 
     def close(self):
-        """Delete the main and auxiliar collections. Idempotent."""
+        """Clean up the databases. Idempotent.
+
+        The main collection is only deleted when it is a *per-run* (non
+        persistent) database. The persistent UCR main DB (built at
+        construction for zero-shot) is shared across calls and must survive.
+        """
         if self._closed:
             return
         run_id = self._run_id
         tmpdir = self._tmpdir
+        persistent_main = self._main_persistent
         try:
-            if self._main_db is not None:
+            if self._main_db is not None and not persistent_main:
                 self._main_db.deleteCollection("RAFA", f"main_{run_id}")
             if self._aux_db is not None:
                 self._aux_db.deleteCollection("RAFA", "aux")
@@ -257,6 +323,7 @@ class RAFA(BaseDetector):
             self._tmpdir = None
             self._aux_dir = None
             self._run_id = None
+            self._main_persistent = False
             self._closed = True
 
     def _distance_only_pass(self, windows, main_db, ids):

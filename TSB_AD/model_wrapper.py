@@ -1,4 +1,5 @@
 import math
+import os
 
 import numpy as np
 from sklearn.preprocessing import MinMaxScaler
@@ -227,13 +228,19 @@ def run_RAFA(data_train, data_test, slidingWindow=100, n_neighbors=1, max_distan
     clf.close()                                # delete the databases
     return score.ravel()
 
-def run_RAFA_ZS(data, slidingWindow=100, n_neighbors=1, max_distance=1.0, n_jobs=1):
+def run_RAFA_ZS(data, slidingWindow=100, n_neighbors=1, max_distance=1.0, n_jobs=1,
+                ingest_dir=None, ingest_db=None):
     from .models.RAFA import RAFA
+    if ingest_dir is None:
+        repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        ingest_dir = os.path.join(repo_root, "Datasets", "TSB-AD-U")
+    # UCR corpus is ingested at construction (persistent, built once) — fit() is
+    # never called in zero-shot. Only inference (decision_function) is run.
     clf = RAFA(slidingWindow=slidingWindow, n_neighbors=n_neighbors,
-               max_distance=max_distance, n_jobs=n_jobs)
-    clf.fit(data)                    # ingest the full series into the main DB
-    score = clf.decision_function()  # X=None → self-score with self-exclusion
-    clf.close()
+               max_distance=max_distance, n_jobs=n_jobs,
+               ingest_dir=ingest_dir, ingest_db=ingest_db)
+    score = clf.decision_function(data)  # inference only
+    clf.close()                          # keeps persistent UCR main DB; drops aux
     return score.ravel()
 
 def run_KMeansAD(data, n_clusters=20, window_size=20, n_jobs=1):
