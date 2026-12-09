@@ -8,9 +8,9 @@ Responsibility split (matches the EEG design)
 * ``fit(X)``            -> build the **main** vector collection only: ingest the
                            sliding windows of the training series with their
                            per-window ``norm_mean`` / ``norm_std`` and a stored
-                           ``anomaly_score`` (a distance-only self-score, in the
-                           role of the reference labels EEG ingestion stores
-                           offline).  No inference happens here; the database
+                           ``anomaly_score`` (the ground-truth labels of the
+                           window's timesteps, as EEG ingestion stores them).
+                           No inference happens here; the database
                            is left on disk for later inference passes.
 * ``decision_function`` -> the **inference** pass (called separately, after
                            ``fit``): for every window retrieve
@@ -81,7 +81,7 @@ class RAFA(BaseDetector):
                  n_jobs=1, database_max_distance=1.5, max_size_collection=1_000_000,
                  k_auxiliar_db=1, contamination=0.1,
                  ingest_dir=None, ingest_db=None,
-                 max_windows=10_000, per_file_cap=200, seed=2024,
+                 max_windows=10_000, seed=2024,
                  force_rebuild=False):
         """Zero-shot UCR mode: when ``ingest_dir`` is given, the UCR corpus is
         ingested into a **persistent** main collection *at construction time*
@@ -101,7 +101,6 @@ class RAFA(BaseDetector):
         self.max_size_collection = max_size_collection
         self.k_auxiliar_db = k_auxiliar_db
         self.max_windows = int(max_windows)
-        self.per_file_cap = int(per_file_cap)
         self.seed = int(seed)
         self.force_rebuild = bool(force_rebuild)
         self._aux_count = 0
@@ -142,20 +141,21 @@ class RAFA(BaseDetector):
         self._main_db.setCollection("RAFA", f"main_{run_id}")
 
         # ---- ingest training windows (the only fit-time work) --------------
-        # One pass: each window is ingested once, with its full metadata
-        # (norm_mean / norm_std / anomaly_score) attached at ingest time.
-        self._main_ids = self._ingest_main(self._main_db, self._windows)
+        # One pass: each window is ingested once, with full metadata attached
+        # at ingest time.  No per-file ground truth is available in this
+        # flow, so labels default to all-normal (0).
+        labels = np.zeros((self._windows.shape[0], W), dtype=int)
+        self._main_ids = self._ingest_main(self._main_db, self._windows, labels)
         return self
 
-    def _ingest_main(self, main_db, windows):
+    def _ingest_main(self, main_db, windows, labels):
         """Ingest ``windows`` (M x W) into ``main_db`` in a **single** pass.
 
-        Iterate window by window: each window is ingested exactly once, with
-        its full metadata (``norm_mean`` / ``norm_std`` / ``anomaly_score``)
-        attached at ingest time.  ``anomaly_score`` is computed *online* — the
-        distance of the window to the collection as it stands before the
-        window is added (its nearest previously-ingested windows) — so no
-        second pass or ``updateEntries`` round-trip is needed.
+        Each window is ingested exactly once with its full metadata
+        (``norm_mean`` / ``norm_std`` / ``anomaly_score``) attached at ingest
+        time.  ``anomaly_score`` is the **ground-truth** label of the window's
+        timesteps (``labels``: (M, W) 0/1 array) — no retrieval from the
+        database being built, no second pass.
         """
         M, W = windows.shape
         ids = []
@@ -164,21 +164,8 @@ class RAFA(BaseDetector):
             meta = {
                 "norm_mean": float(w.mean()),
                 "norm_std": float(w.std()),
+                "anomaly_score": ",".join(str(int(v)) for v in labels[i]),
             }
-            if i > 0:
-                q = main_db.queryTimeseries(w, k=self.n_neighbors)
-                retrieved = self._as_2d(q["retrieved"])
-                q_scores = np.asarray(q["scores"], float)
-                mask = (q_scores < self.max_distance * W).astype(float)
-                count = float(mask.sum())
-                queried = (
-                    (retrieved * mask[:, None]).sum(axis=0) / count
-                    if count > 0 else retrieved[0]
-                )
-                score = np.maximum(np.abs(self._zscore(w) - queried), 0.0)
-                meta["anomaly_score"] = ",".join(map(str, score))
-            else:
-                meta["anomaly_score"] = "0"
             ids.append(main_db.ingestTimeseries(w, meta))
         return ids
 
@@ -274,8 +261,8 @@ class RAFA(BaseDetector):
         if not ucr_files:
             raise RuntimeError(f"No UCR files found under {ingest_dir}")
 
-        windows = self._build_ucr_pool(ingest_dir, ucr_files)
-        self._main_ids = self._ingest_main(self._main_db, windows)
+        windows, labels = self._build_ucr_pool(ingest_dir, ucr_files)
+        self._main_ids = self._ingest_main(self._main_db, windows, labels)
         self._windows = windows
         self._n_samples = windows.shape[0]
         self._closed = False
@@ -286,31 +273,38 @@ class RAFA(BaseDetector):
     def _build_ucr_pool(self, dataset_dir, ucr_files):
         """Sample exactly ``max_windows`` random sliding windows from UCR files.
 
-        Infinite loop: keep making passes over all files, taking ``per_file_cap``
-        random windows from each, until the pool is full — no fixed pass count.
+        Infinite loop: each iteration picks **one** window — a random file, a
+        random start position ``start`` in ``[0, n - W]`` — and appends the
+        window ``x[start : start + W]`` together with its ground-truth labels
+        ``label[start : start + W]`` (the CSV ``Label`` column).  No batching,
+        no fixed pass count, no replacement tricks.
         """
         rng = np.random.default_rng(self.seed)
         W = int(self.slidingWindow)
-        pool = []
-        while len(pool) < self.max_windows:
-            order = list(ucr_files)
-            rng.shuffle(order)
-            for fname in order:
-                if len(pool) >= self.max_windows:
-                    break
-                need = min(self.max_windows - len(pool), self.per_file_cap)
-                try:
-                    df = pd.read_csv(os.path.join(dataset_dir, fname)).dropna()
-                    x = df.iloc[:, 0:-1].values.astype(float).ravel()
-                    if len(x) < W:
-                        continue
-                    wins = np.asarray(Window(window=W).convert(x), dtype=float)
-                    choice = rng.choice(len(wins), size=min(need, len(wins)),
-                                        replace=len(wins) < need)
-                    pool.append(wins[choice])
-                except Exception:
-                    continue
-        return np.vstack(pool)[: self.max_windows]
+
+        # Load the UCR corpus once (file -> (series, labels)).
+        corpus = []
+        for fname in ucr_files:
+            try:
+                df = pd.read_csv(os.path.join(dataset_dir, fname)).dropna()
+                x = df.iloc[:, 0].values.astype(float).ravel()
+                lab = df.iloc[:, 1].values.astype(int).ravel()
+            except Exception:
+                continue
+            if len(x) >= W and len(lab) >= W:
+                corpus.append((x, lab))
+        if not corpus:
+            raise RuntimeError(f"No usable UCR files (length >= {W}) under {dataset_dir}")
+
+        pool_w, pool_l = [], []
+        while len(pool_w) < self.max_windows:
+            x, lab = corpus[int(rng.integers(len(corpus)))]
+            start = int(rng.integers(0, len(x) - W + 1))
+            pool_w.append(x[start : start + W])
+            pool_l.append(lab[start : start + W])
+
+        return (np.asarray(pool_w[: self.max_windows], dtype=float),
+                np.asarray(pool_l[: self.max_windows], dtype=int))
 
     def close(self):
         """Clean up the databases. Idempotent.
