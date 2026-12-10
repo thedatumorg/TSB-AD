@@ -37,7 +37,6 @@ import math
 import os
 import shutil
 import tempfile
-import uuid
 
 import numpy as np
 import pandas as pd
@@ -69,8 +68,6 @@ class RAFA(BaseDetector):
     contamination : float
         Prior estimate of anomaly proportion for ``labels_`` / ``threshold_``.
     """
-
-    _shared_main_db = {}
 
     @property
     def _default_ingest_db(self):
@@ -105,7 +102,6 @@ class RAFA(BaseDetector):
         self.max_size_collection = max_size_collection
         self.k_auxiliar_db = k_auxiliar_db
         self.max_windows = int(max_windows)
-        self.min_anomaly_rate = float(min_anomaly_rate)
         self.seed = int(seed)
         self.force_rebuild = bool(force_rebuild)
         self.coverage_radius = float(coverage_radius)
@@ -118,7 +114,6 @@ class RAFA(BaseDetector):
         self.use_distance_score = bool(use_distance_score)
         self.use_anomaly_score = bool(use_anomaly_score)
         self.use_aux_score = bool(use_aux_score)
-        self._aux_count = 0
         self._closed = False
         self._main_db = None
         self._aux_db = None
@@ -127,7 +122,6 @@ class RAFA(BaseDetector):
         self._tmpdir = None
         self._aux_dir = None
         self._main_path = None
-        self._n_samples = None
         if ingest_dir is not None:
             self._init_ingest(ingest_dir, ingest_db)
 
@@ -298,11 +292,9 @@ class RAFA(BaseDetector):
         if n < W:
             W = max(2, min(W, n - 1))
         windows = np.asarray(Window(window=W).convert(X), dtype=float)
-        n_samples = X.shape[0]
 
         if self.use_aux_score:
             aux_db = self._aux_db if self._aux_db is not None else self._open_aux()
-            self._aux_count = 0
         else:
             aux_db = None
         # Query windows are scored against the ingested normal pool; no
@@ -310,7 +302,7 @@ class RAFA(BaseDetector):
         ids = ["__rafa_query__"] * len(windows)
         window_scores = self._infer_pass(windows, self._main_db, aux_db, ids)
 
-        self.decision_scores_ = self._pad_to_full(window_scores.mean(axis=1), n_samples, W)
+        self.decision_scores_ = self._pad_to_full(window_scores.mean(axis=1), n, W)
         return self.decision_scores_
 
     def _open_aux(self):
