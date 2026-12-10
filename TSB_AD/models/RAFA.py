@@ -60,11 +60,23 @@ class RAFA(BaseDetector):
     n_jobs : int
         HP-list compatibility; not used.
     database_max_distance : float
-        Auxiliar ingestion threshold and in-bounds threshold for its term.
+        Kept for HP-list compatibility; no longer gates auxiliar ingestion
+        (the aux DB is semi-supervised and ingests every incoming window).
     max_size_collection : int
         Auxiliar collection size cap; a random entry is evicted when full.
     k_auxiliar_db : int
-        Number of auxiliar neighbours to retrieve.
+        Kept for HP-list compatibility; superseded by ``min_k``.
+    min_k : int
+        Retrieval count for the auxiliar cluster test; the aux term stays
+        inactive until the collection holds at least this many windows.
+    max_anomaly_cluster : int
+        Decision boundary of the cluster test: more than this many of the
+        ``min_k`` retrieved windows within ``anomaly_cluster_radius`` =>
+        normal cluster, otherwise anomaly. Also the 0.5 anchor of the
+        score curve.
+    anomaly_cluster_radius : float
+        Max per-window L_inf distance for a retrieved window to count as
+        "within the cluster".
     contamination : float
         Prior estimate of anomaly proportion for ``labels_`` / ``threshold_``.
     """
@@ -77,6 +89,7 @@ class RAFA(BaseDetector):
     def __init__(self, slidingWindow=100, n_neighbors=5, max_distance=1.0,
                  n_jobs=1, database_max_distance=1.5, max_size_collection=1_000_000,
                  k_auxiliar_db=1, contamination=0.1,
+                 min_k=100, max_anomaly_cluster=5, anomaly_cluster_radius=0.01,
                  ingest_dir=None, ingest_db=None,
                  max_windows=1_000_000, min_anomaly_rate=0.05, seed=2024,
                  force_rebuild=False, coverage_radius=0.01,
@@ -101,6 +114,17 @@ class RAFA(BaseDetector):
         self.database_max_distance = database_max_distance
         self.max_size_collection = max_size_collection
         self.k_auxiliar_db = k_auxiliar_db
+        self.min_k = int(min_k)
+        self.max_anomaly_cluster = int(max_anomaly_cluster)
+        self.anomaly_cluster_radius = float(anomaly_cluster_radius)
+        if not (0 < self.max_anomaly_cluster < self.min_k):
+            raise ValueError(
+                "require 0 < max_anomaly_cluster < min_k, got "
+                f"{self.max_anomaly_cluster} and {self.min_k}"
+            )
+        self._cluster_score_coeffs = self._fit_cluster_score(
+            self.min_k, self.max_anomaly_cluster
+        )
         self.max_windows = int(max_windows)
         self.seed = int(seed)
         self.force_rebuild = bool(force_rebuild)
@@ -432,7 +456,7 @@ class RAFA(BaseDetector):
                 if ras is not None:
                     terms.append(ras)
             if self.use_aux_score:
-                aux = self._auxiliar_score(ts, aux_db, ids[i], aux_count)
+                aux = self._aux_cluster_score(ts, aux_db, aux_count)
                 if aux is not None:
                     terms.append(aux)
             if not terms:
@@ -446,9 +470,10 @@ class RAFA(BaseDetector):
                 if aux_count >= self.max_size_collection:
                     aux_db.deleteRandomEntry(1)
                     aux_count -= 1
-                if float(combined.max()) < self.database_max_distance:
-                    aux_db.ingestTimeseries(ts, {"collection": "aux"})
-                    aux_count += 1
+                # Semi-supervised: ingest every incoming window (no normality
+                # decision); the cluster test decides anomaly at query time.
+                aux_db.ingestTimeseries(ts, {"collection": "aux"})
+                aux_count += 1
 
         return scores
 
@@ -485,20 +510,34 @@ class RAFA(BaseDetector):
             return None
         return np.mean(np.stack(rows, axis=0), axis=0)
 
-    def _auxiliar_score(self, ts, aux_db, self_id, aux_count):
-        """Distance to the nearest *other* auxiliar sample (self excluded)."""
-        if aux_count <= 0:
+    def _aux_cluster_score(self, ts, aux_db, aux_count):
+        """Semi-supervised cluster score from the auxiliar database.
+
+        Once the aux DB holds at least ``min_k`` windows, retrieve the
+        ``min_k`` nearest and count how many lie within
+        ``anomaly_cluster_radius`` (``n_in``):
+
+        * ``n_in > max_anomaly_cluster`` -> dense (normal) cluster
+        * otherwise                      -> sparse cluster (anomaly)
+
+        The score is a smooth 0..1 curve anchored at
+            n_in = min_k                -> 0.0
+            n_in = max_anomaly_cluster  -> 0.5
+            n_in = 0                   -> 1.0
+        i.e. ``score = 1 - (n_in / min_k) ** b`` with
+        ``b = ln 2 / ln(min_k / max_anomaly_cluster)``.
+        """
+        if aux_count < self.min_k:
             return None
-        closer = aux_db.queryTimeseries(ts, k=max(self.k_auxiliar_db + 1, 2))
-        ids = closer["ids"]
-        retrieved = self._as_2d(closer["retrieved"])
-        idx = next((j for j in range(len(ids)) if ids[j] != self_id), None)
-        if idx is None:
-            return None
-        distances = np.abs(retrieved[idx] - ts)
-        if float(distances.max()) > self.database_max_distance:
-            return None
-        return distances
+        q = aux_db.queryTimeseries(ts, k=self.min_k)
+        scores = np.asarray(q["scores"], dtype=float)
+        dist = np.sqrt(np.maximum(scores, 0.0))
+        r = self.anomaly_cluster_radius * math.sqrt(len(ts))
+        n_in = int((dist <= r).sum())
+        n_in = min(n_in, self.min_k)
+        b = math.log(2.0) / math.log(self.min_k / self.max_anomaly_cluster)
+        score = 1.0 - (n_in / self.min_k) ** b
+        return np.full(len(ts), float(np.clip(score, 0.0, 1.0)), dtype=float)
 
     @staticmethod
     def _parse_scores(field, length):
