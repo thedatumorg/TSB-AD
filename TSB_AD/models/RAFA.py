@@ -318,12 +318,25 @@ class RAFA(BaseDetector):
             aux_db = self._aux_db if self._aux_db is not None else self._open_aux()
         else:
             aux_db = None
-        # Query windows are scored against the ingested normal pool; no
-        # self-exclusion applies (sentinels never match stored ids).
-        ids = ["__rafa_query__"] * len(windows)
-        window_scores = self._infer_pass(windows, self._main_db, aux_db, ids)
+        # Query windows are scored against the ingested normal pool.  No
+        # self-exclusion is needed: in zero-shot inference the test windows are
+        # never present in the main DB (ingest = UCR corpus only), so there is
+        # nothing to exclude.
+        window_scores = self._infer_pass(windows, self._main_db, aux_db)
 
-        self.decision_scores_ = self._pad_to_full(window_scores.mean(axis=1), n, W)
+        # Per-window anomaly = mean distance across the window (raw, unbounded,
+        # flat-scaled). Remap through a saturating sigmoid curve anchored at
+        #   d = 0 -> 0.0   (perfect match  -> normal)
+        #   d = 1 -> 0.5
+        #   d -> inf -> 1.0 (far from normal pool -> anomaly)
+        # d/(d+1) is the sigmoid-shaped curve satisfying both anchors (a plain
+        # logistic is 0.5 at d=0 and cannot hit 0->0). Compresses the wide raw
+        # distance range into (0,1) so rank ordering is less dominated by a few
+        # extreme windows.
+        win_mean = window_scores.mean(axis=1)
+        win_mean = win_mean / (win_mean + 1.0)
+
+        self.decision_scores_ = self._pad_to_full(win_mean, n, W)
         return self.decision_scores_
 
     def _open_aux(self):
@@ -417,7 +430,7 @@ class RAFA(BaseDetector):
             self._main_persistent = False
             self._closed = True
 
-    def _infer_pass(self, windows, main_db, aux_db, ids):
+    def _infer_pass(self, windows, main_db, aux_db):
         """Full inference scoring (M x W): distance + anomaly + auxiliar terms.
 
         Low-scoring windows are ingested back into ``aux_db`` (self-updating),
@@ -434,12 +447,7 @@ class RAFA(BaseDetector):
             ts = self._zscore(windows[i])
             q = main_db.queryTimeseries(ts, k=self.n_neighbors)
             retrieved = self._as_2d(q["retrieved"])
-            q_meta, q_scores, q_ids = q["metadata"], np.asarray(q["scores"], float), q["ids"]
-
-            keep = [j for j in range(len(q_ids)) if q_ids[j] != ids[i]] or list(range(len(q_ids)))
-            retrieved = retrieved[keep]
-            q_meta = [q_meta[j] for j in keep]
-            q_scores = np.asarray([q_scores[j] for j in keep], float)
+            q_meta, q_scores = q["metadata"], np.asarray(q["scores"], float)
 
             mask = (q_scores < self.max_distance * W).astype(float)
             count = float(mask.sum())
