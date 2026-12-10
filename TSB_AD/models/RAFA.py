@@ -234,26 +234,24 @@ class RAFA(BaseDetector):
         while n_kept < max_samples and consec_skip < max_consec_skip:
             aug_list = next(gen)  # generator already yields anomaly-free windows
             n_checked += 1
-            # Dedup: check EVERY window in the draw; if any is close to the
-            # existing pool, skip the whole draw (already represented).
-            if n_kept > 0:
-                dup = False
-                for w in aug_list:
-                    w = np.asarray(w, dtype=float)
+            # Dedup per window: ingest each window that is far enough from
+            # the existing pool; skip only the close ones.
+            kept_here = 0
+            for w in aug_list:
+                w = np.asarray(w, dtype=float)
+                if n_kept + kept_here > 0:
                     q = main_db.queryTimeseries(w, k=1)
                     dist = float(np.sqrt(max(q["scores"][0], 0.0)))
                     if dist / math.sqrt(len(w)) < cr:
-                        dup = True
-                        break
-                if dup:
-                    consec_skip += 1
-                    continue
-            for w in aug_list:
-                w = np.asarray(w, dtype=float)
+                        continue
                 main_db.ingestTimeseries(
                     w, {"norm_mean": float(w.mean()), "norm_std": float(w.std())}
                 )
-            n_kept += len(aug_list)
+                kept_here += 1
+            if kept_here == 0:
+                consec_skip += 1
+                continue
+            n_kept += kept_here
             consec_skip = 0
             if n_checked % 500 == 0:
                 print(f"[RAFA] Ingested {n_kept}/{max_samples} (checked {n_checked})", flush=True)
