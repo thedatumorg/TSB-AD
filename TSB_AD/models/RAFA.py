@@ -83,9 +83,10 @@ class RAFA(BaseDetector):
                  ingest_dir=None, ingest_db=None,
                  max_windows=1_000_000, min_anomaly_rate=0.05, seed=2024,
                  force_rebuild=False, coverage_radius=0.01,
-                 window_size_input=None, window_size_output=None,
-                 use_distance_score=True, use_anomaly_score=False,
-                 use_aux_score=False):
+                  window_target=None, window_sizes=None,
+                  max_iterations_per_loop=100000,
+                  use_distance_score=True, use_anomaly_score=False,
+                  use_aux_score=False):
         """Zero-shot UCR mode: when ``ingest_dir`` is given, the UCR corpus is
         ingested into a **persistent** main collection *at construction time*
         (never via ``fit``).  ``fit`` is not used at all in that flow; only
@@ -108,11 +109,12 @@ class RAFA(BaseDetector):
         self.seed = int(seed)
         self.force_rebuild = bool(force_rebuild)
         self.coverage_radius = float(coverage_radius)
-        if window_size_input is None:
-            self.window_size_input = None
+        self.window_target = int(window_target) if window_target is not None else int(self.slidingWindow)
+        if window_sizes is None:
+            self.window_sizes = [self.window_target]
         else:
-            self.window_size_input = [int(t) for t in (window_size_input if isinstance(window_size_input, (list, tuple)) else [window_size_input])]
-        self.window_size_output = int(window_size_output) if window_size_output is not None else int(self.slidingWindow)
+            self.window_sizes = [int(t) for t in window_sizes]
+        self.max_iterations_per_loop = int(max_iterations_per_loop)
         self.use_distance_score = bool(use_distance_score)
         self.use_anomaly_score = bool(use_anomaly_score)
         self.use_aux_score = bool(use_aux_score)
@@ -133,34 +135,27 @@ class RAFA(BaseDetector):
         """Filter hook: True if window is normal. Change here to alter criterion."""
         return not np.any(np.asarray(label_row) > 0)
 
-    def get_random_sample_ucr(self, dataset_dir, ucr_files,
-                              window_size_base=None, augmented_sizes=None):
-        """Infinite generator of random (aug_list, labels) from the UCR corpus.
+    def get_random_sample_ucr(self, dataset_dir, ucr_files):
+        """Infinite generator of random augmented windows from the UCR corpus.
 
-        Each ``next()`` call picks ONE file at random, then ONE random window
-        within it, and yields it.  A ``seen`` set remembers which
-        (file, start) pairs have already been drawn; a repeat is
-        re-rolled until a fresh one is found.
+        Every window is captured at a random size from ``self.window_sizes``
+        (a center index is picked once per draw) and then up/down-sampled to
+        ``self.window_target`` — that resampling is the augmentation.
 
-        window_size_base   : raw window size extracted from the series
-                             (default: slidingWindow).
-        augmented_sizes    : list of target sizes to up/down-sample the base
-                             window to (via linear interp).  None -> no
-                             augmentation, the base window is returned alone.
+        All usable files are loaded into RAM once (``self._x``,
+        ``self._labels``, ``self._fnames``); :meth:`reset_generator` frees them.
 
-        Yields: (aug_list, base_labels) where aug_list is a list of augmented
-        windows (one per target size, same length as augmented_sizes) and
-        base_labels are the labels of the raw base window.
+        Yields per ``next()``: (wins, labels) where ``wins`` is a list of
+        windows (one per capture size, each of length ``window_target``) and
+        ``labels`` is the target-length label window centred the same way.
         """
-        if window_size_base is None:
-            window_size_base = int(self.slidingWindow)
-        if augmented_sizes is None:
-            targets = []
-        else:
-            targets = [int(t) for t in augmented_sizes]
+        target = int(self.window_target)
+        capture = [int(t) for t in self.window_sizes]
+        max_w = max(capture)
+        half = max_w // 2
 
-        # Load every file into RAM once.
-        xs, labs, fnames = [], [], []
+        # Load every usable file into RAM once.
+        self._x, self._labels, self._fnames = [], [], []
         for fname in ucr_files:
             try:
                 df = pd.read_csv(os.path.join(dataset_dir, fname)).dropna()
@@ -168,48 +163,61 @@ class RAFA(BaseDetector):
                 lab = df.iloc[:, 1].values.astype(np.uint8).ravel()
             except Exception:
                 continue
-            if len(x) >= window_size_base and len(lab) >= window_size_base:
-                xs.append(x); labs.append(lab); fnames.append(fname)
-        if not xs:
+            if len(x) >= max_w and len(lab) >= max_w:
+                self._x.append(x); self._labels.append(lab); self._fnames.append(fname)
+        if not self._x:
             raise RuntimeError(f"No usable UCR files under {dataset_dir}")
 
-        self._gen_state = {"xs": xs, "labs": labs, "fnames": fnames,
-                           "seen": set(), "n": len(xs)}
+        self._seen = set()
+        n = len(self._x)
         rng = np.random.default_rng(self.seed)
 
         while True:
-            st = self._gen_state
-            n = st["n"]
-            for _ in range(100000):  # re-roll cap against pathological repeats
+            x = None
+            lab = None
+            for _ in range(self.max_iterations_per_loop):
                 fi = int(rng.integers(0, n))
-                x = st["xs"][fi]
-                lab = st["labs"][fi]
-                start_max = len(x) - window_size_base
-                start = int(rng.integers(0, start_max + 1))
-                key = (st["fnames"][fi], start)
-                if key in st["seen"]:
+                lo = half
+                hi = len(self._x[fi]) - half
+                center = int(rng.integers(lo, hi + 1))
+                key = (self._fnames[fi], center)
+                if key in self._seen:
                     continue
-                st["seen"].add(key)
+                self._seen.add(key)
+                x = self._x[fi]
+                lab = self._labels[fi]
                 break
-            raw = x[start:start + window_size_base]
-            raw_lab = lab[start:start + window_size_base]
-            if not targets:
-                yield [raw], raw_lab
-                continue
-            aug = []
-            for t in targets:
-                if t == window_size_base:
-                    aug.append(raw)
+            if x is None:
+                continue  # corpus exhausted for this size; keep re-rolling
+            wins = []
+            for W in capture:
+                h = W // 2
+                s = max(0, center - h)
+                e = min(len(x), center + h)
+                raw = x[s:e]
+                if len(raw) == 1:
+                    tgt = np.full(target, float(raw[0]))
                 else:
-                    x_orig = np.arange(window_size_base, dtype=float)
-                    x_new = np.linspace(0, window_size_base - 1, t)
-                    aug.append(np.interp(x_new, x_orig, raw))
-            yield aug, raw_lab
+                    x_new = np.linspace(0, len(raw) - 1, target)
+                    tgt = np.interp(x_new, np.arange(len(raw), dtype=float), raw)
+                wins.append(tgt)
+            # Target-length label window centred the same way.
+            h = target // 2
+            s = max(0, center - h)
+            e = min(len(lab), center + h)
+            raw_lab = lab[s:e].astype(float)
+            if len(raw_lab) == 1:
+                lab_tgt = np.full(target, raw_lab[0]).astype(np.uint8)
+            else:
+                lab_tgt = np.interp(np.linspace(0, len(raw_lab) - 1, target),
+                                    np.arange(len(raw_lab), dtype=float), raw_lab).astype(np.uint8)
+            yield wins, lab_tgt
 
     def reset_generator(self):
-        """Free all in-RAM state held by :meth:`get_random_sample_ucr`."""
-        if hasattr(self, "_gen_state"):
-            del self._gen_state
+        """Free all in-RAM corpus state held by :meth:`get_random_sample_ucr`."""
+        for attr in ("_x", "_labels", "_fnames", "_seen"):
+            if hasattr(self, attr):
+                delattr(self, attr)
 
     def _ingest_main(self, main_db, dataset_dir, ucr_files):
         """Ingest normal UCR windows in a while loop until max_windows.
@@ -220,15 +228,12 @@ class RAFA(BaseDetector):
         """
         max_samples = self.max_windows
         cr = self.coverage_radius
-        W_base = self.window_size_output
-        aug_sizes = self.window_size_input
+        W_base = int(self.window_target)
         n_kept = 0
         n_checked = 0
         consec_skip = 0
         max_consec_skip = 5000  # liveness guard: corpus saturated when no new window survives
-        gen = self.get_random_sample_ucr(
-            dataset_dir, ucr_files, window_size_base=W_base, augmented_sizes=aug_sizes
-        )
+        gen = self.get_random_sample_ucr(dataset_dir, ucr_files)
         while n_kept < max_samples and consec_skip < max_consec_skip:
             aug_list, labels = next(gen)
             n_checked += 1
@@ -291,7 +296,7 @@ class RAFA(BaseDetector):
             )
         X = np.asarray(X, dtype=float).ravel()
         # Query width must match the ingested vector dimension.
-        W = int(self.window_size_output)
+        W = int(self.window_target)
         n = X.shape[0]
         if n < W:
             W = max(2, min(W, n - 1))
@@ -370,7 +375,7 @@ class RAFA(BaseDetector):
 
         with open(ready, "w") as fh:
             json.dump({"n_windows": self.max_windows, "slidingWindow": self.slidingWindow,
-                       "window_size_input": self.window_size_input, "window_size_output": self.window_size_output}, fh)
+                       "window_target": self.window_target, "window_sizes": self.window_sizes}, fh)
 
     def close(self):
         """Clean up the databases. Idempotent.
