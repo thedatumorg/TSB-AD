@@ -8,7 +8,7 @@ from .utils.slidingWindows import find_length_rank
 Unsupervise_AD_Pool = ['FFT', 'SR', 'NORMA', 'Series2Graph', 'Sub_IForest', 'IForest', 'LOF', 'Sub_LOF', 'POLY', 'MatrixProfile', 'Sub_PCA', 'PCA', 'HBOS',
                         'Sub_HBOS', 'KNN', 'Sub_KNN','KMeansAD', 'KMeansAD_U', 'KShapeAD', 'COPOD', 'CBLOF', 'COF', 'EIF', 'RobustPCA', 'MMPAD', 'Lag_Llama', 'TimesFM', 'Chronos', 'MOMENT_ZS', 'TSPulse_ZS', 'Time_RCD', 'HSF_U', 'HSF_Causal']
 Semisupervise_AD_Pool = ['Left_STAMPi', 'SAND', 'MCD', 'Sub_MCD', 'OCSVM', 'Sub_OCSVM', 'AutoEncoder', 'CNN', 'LSTMAD', 'TranAD', 'USAD', 'OmniAnomaly', 'PatchTST',
-                        'AnomalyTransformer', 'TimesNet', 'FITS', 'Donut', 'OFA', 'MOMENT_FT', 'M2N2', 'TSPulse_FT', 'xLSTMAD', 'CHARM', 'StreamVAE', 'HSF', 'PaAno_PAI', 'SHADE', 'TimeRCD_MAFT', 'AxonAD', 'VERITY_AD', 'Syntropic']
+                        'AnomalyTransformer', 'TimesNet', 'FITS', 'Donut', 'OFA', 'MOMENT_FT', 'M2N2', 'TSPulse_FT', 'xLSTMAD', 'CHARM', 'StreamVAE', 'HSF', 'PaAno_PAI', 'SHADE', 'TimeRCD_MAFT', 'AxonAD', 'VERITY_AD', 'Syntropic', 'TopoVoid_02B_Acoustic']
 
 def run_Unsupervise_AD(model_name, data, **kwargs):
     try:
@@ -653,3 +653,20 @@ def run_VERITY_AD(data_train, data_test, **kwargs):
     score = run_VERITY_AD_Semisupervised(data_train, data_test, HP=kwargs)
     return np.asarray(score).ravel()
 
+
+def run_TopoVoid_02B_Acoustic(data_train, data_test, **kwargs):
+    try:
+        from .models.TopoVoid_02B_Acoustic import run_TopoVoid_02B_Acoustic_Semisupervised
+    except ImportError as exc:
+        import platform
+        import sys
+        libc_info = " ".join(x for x in platform.libc_ver() if x) or "unknown"
+        raise ImportError(
+            "Failed to load TopoVoid_02B_Acoustic native extension on "
+            f"{platform.system()} {platform.machine()} (Python {sys.version.split()[0]}, libc={libc_info}). "
+            "Precompiled binaries are provided for Linux x86_64 (GLIBC >= 2.14) on Python 3.9 to 3.13 "
+            "and require an editable or package-data install containing TSB_AD/models/TopoVoid_02B_Acoustic*.so. "
+            f"Original error: {exc}"
+        ) from exc
+    score = run_TopoVoid_02B_Acoustic_Semisupervised(data_train, data_test, **kwargs)
+    return np.asarray(score).ravel()
