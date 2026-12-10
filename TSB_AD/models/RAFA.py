@@ -520,12 +520,11 @@ class RAFA(BaseDetector):
         * ``n_in > max_anomaly_cluster`` -> dense (normal) cluster
         * otherwise                      -> sparse cluster (anomaly)
 
-        The score is a smooth 0..1 curve anchored at
-            n_in = min_k                -> 0.0
-            n_in = max_anomaly_cluster  -> 0.5
-            n_in = 0                   -> 1.0
-        i.e. ``score = 1 - (n_in / min_k) ** b`` with
-        ``b = ln 2 / ln(min_k / max_anomaly_cluster)``.
+        The score is a smooth 0..1 sigmoid anchored at
+            n_in = max_anomaly_cluster -> 0.5
+            n_in large                -> 0.0 (dense / normal)
+            n_in = 0                  -> ~1.0 (sparse / anomaly)
+        i.e. ``score = 1 / (1 + exp(n_in - max_anomaly_cluster))``.
         """
         if aux_count < self.min_k:
             return None
@@ -535,8 +534,7 @@ class RAFA(BaseDetector):
         r = self.anomaly_cluster_radius * math.sqrt(len(ts))
         n_in = int((dist <= r).sum())
         n_in = min(n_in, self.min_k)
-        b = math.log(2.0) / math.log(self.min_k / self.max_anomaly_cluster)
-        score = 1.0 - (n_in / self.min_k) ** b
+        score = 1.0 / (1.0 + math.exp(n_in - self.max_anomaly_cluster))
         return np.full(len(ts), float(np.clip(score, 0.0, 1.0)), dtype=float)
 
     @staticmethod
