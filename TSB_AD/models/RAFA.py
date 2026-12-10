@@ -108,7 +108,10 @@ class RAFA(BaseDetector):
         self.seed = int(seed)
         self.force_rebuild = bool(force_rebuild)
         self.coverage_radius = float(coverage_radius)
-        self.window_size_input = int(window_size_input) if window_size_input is not None else int(self.slidingWindow)
+        if window_size_input is None:
+            self.window_size_input = None
+        else:
+            self.window_size_input = [int(t) for t in (window_size_input if isinstance(window_size_input, (list, tuple)) else [window_size_input])]
         self.window_size_output = int(window_size_output) if window_size_output is not None else int(self.slidingWindow)
         self.use_distance_score = bool(use_distance_score)
         self.use_anomaly_score = bool(use_anomaly_score)
@@ -131,20 +134,33 @@ class RAFA(BaseDetector):
         return not np.any(np.asarray(label_row) > 0)
 
     def get_random_sample_ucr(self, dataset_dir, ucr_files,
-                              window_size_input=None, window_size_output=None):
-        """Infinite generator: yields one random (window, labels) pair per call.
+                              window_size_base=None, augmented_sizes=None):
+        """Infinite generator of random (aug_list, labels) from the UCR corpus.
 
-        window_size_input  : raw window size extracted from the series (default: window_size_output)
-        window_size_output : size of the yielded window (default: slidingWindow)
-        input < output  -> upsample via linear interp
-        input > output  -> downsample via linear interp
+        Each ``next()`` call picks ONE file at random, then ONE random window
+        within it, and yields it.  A ``seen`` set remembers which
+        (file, start) pairs have already been drawn; a repeat is
+        re-rolled until a fresh one is found.
+
+        window_size_base   : raw window size extracted from the series
+                             (default: slidingWindow).
+        augmented_sizes    : list of target sizes to up/down-sample the base
+                             window to (via linear interp).  None -> no
+                             augmentation, the base window is returned alone.
+
+        Yields: (aug_list, base_labels) where aug_list is a list of augmented
+        windows (one per target size, same length as augmented_sizes) and
+        base_labels are the labels of the raw base window.
         """
-        if window_size_output is None:
-            window_size_output = int(self.slidingWindow)
-        if window_size_input is None:
-            window_size_input = window_size_output
+        if window_size_base is None:
+            window_size_base = int(self.slidingWindow)
+        if augmented_sizes is None:
+            targets = []
+        else:
+            targets = [int(t) for t in augmented_sizes]
 
-        xs, labs = [], []
+        # Load every file into RAM once.
+        xs, labs, fnames = [], [], []
         for fname in ucr_files:
             try:
                 df = pd.read_csv(os.path.join(dataset_dir, fname)).dropna()
@@ -152,29 +168,48 @@ class RAFA(BaseDetector):
                 lab = df.iloc[:, 1].values.astype(np.uint8).ravel()
             except Exception:
                 continue
-            if len(x) >= window_size_input and len(lab) >= window_size_input:
-                xs.append(x); labs.append(lab)
+            if len(x) >= window_size_base and len(lab) >= window_size_base:
+                xs.append(x); labs.append(lab); fnames.append(fname)
         if not xs:
             raise RuntimeError(f"No usable UCR files under {dataset_dir}")
 
-        total_len = sum(len(x) - window_size_input for x in xs)
+        self._gen_state = {"xs": xs, "labs": labs, "fnames": fnames,
+                           "seen": set(), "n": len(xs)}
         rng = np.random.default_rng(self.seed)
+
         while True:
-            flat = int(rng.integers(0, total_len))
-            for i, x in enumerate(xs):
-                span = len(x) - window_size_input
-                if flat <= span:
-                    raw = x[flat:flat + window_size_input]
-                    raw_lab = labs[i][flat:flat + window_size_input]
-                    break
-                flat -= span + 1
-            if window_size_input == window_size_output:
-                yield raw, raw_lab
-            else:
-                x_orig = np.arange(window_size_input, dtype=float)
-                x_new = np.linspace(0, window_size_input - 1, window_size_output)
-                yield (np.interp(x_new, x_orig, raw),
-                       np.interp(x_new, x_orig, raw_lab.astype(float)).astype(np.uint8))
+            st = self._gen_state
+            n = st["n"]
+            for _ in range(100000):  # re-roll cap against pathological repeats
+                fi = int(rng.integers(0, n))
+                x = st["xs"][fi]
+                lab = st["labs"][fi]
+                start_max = len(x) - window_size_base
+                start = int(rng.integers(0, start_max + 1))
+                key = (st["fnames"][fi], start)
+                if key in st["seen"]:
+                    continue
+                st["seen"].add(key)
+                break
+            raw = x[start:start + window_size_base]
+            raw_lab = lab[start:start + window_size_base]
+            if not targets:
+                yield [raw], raw_lab
+                continue
+            aug = []
+            for t in targets:
+                if t == window_size_base:
+                    aug.append(raw)
+                else:
+                    x_orig = np.arange(window_size_base, dtype=float)
+                    x_new = np.linspace(0, window_size_base - 1, t)
+                    aug.append(np.interp(x_new, x_orig, raw))
+            yield aug, raw_lab
+
+    def reset_generator(self):
+        """Free all in-RAM state held by :meth:`get_random_sample_ucr`."""
+        if hasattr(self, "_gen_state"):
+            del self._gen_state
 
     def _ingest_main(self, main_db, dataset_dir, ucr_files):
         """Ingest normal UCR windows in a while loop until max_windows.
@@ -185,28 +220,30 @@ class RAFA(BaseDetector):
         """
         max_samples = self.max_windows
         cr = self.coverage_radius
-        W_out = self.window_size_output
-        W_in = self.window_size_input
+        W_base = self.window_size_output
+        aug_sizes = self.window_size_input
         n_kept = 0
         n_checked = 0
         consec_skip = 0
         max_consec_skip = 5000  # liveness guard: corpus saturated when no new window survives
         gen = self.get_random_sample_ucr(
-            dataset_dir, ucr_files, window_size_input=W_in, window_size_output=W_out
+            dataset_dir, ucr_files, window_size_base=W_base, augmented_sizes=aug_sizes
         )
         while n_kept < max_samples and consec_skip < max_consec_skip:
-            w, labels = next(gen)
+            aug_list, labels = next(gen)
             n_checked += 1
             # Filter: window must be totally free of anomalies
             if not self._window_is_normal(labels):
                 consec_skip += 1
                 continue
-            w = np.asarray(w, dtype=float)
+            # Base window (first augmented sample) is the one ingested to the
+            # main DB; the extra augmented sizes are exposed for downstream use.
+            w = np.asarray(aug_list[0], dtype=float)
             # Dedup: dist / sqrt(W) < cr -> skip (window already represented)
             if n_kept > 0:
                 q = main_db.queryTimeseries(w, k=1)
                 dist = float(np.sqrt(max(q["scores"][0], 0.0)))
-                if dist / math.sqrt(W_out) < cr:
+                if dist / math.sqrt(W_base) < cr:
                     consec_skip += 1
                     continue
             main_db.ingestTimeseries(
@@ -328,6 +365,7 @@ class RAFA(BaseDetector):
             raise RuntimeError(f"No UCR files found under {ingest_dir}")
 
         self._ingest_main(self._main_db, ingest_dir, ucr_files)
+        self.reset_generator()
         self._closed = False
 
         with open(ready, "w") as fh:
