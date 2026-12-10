@@ -82,8 +82,8 @@ class RAFA(BaseDetector):
                  k_auxiliar_db=1, contamination=0.1,
                  ingest_dir=None, ingest_db=None,
                  max_windows=1_000_000, min_anomaly_rate=0.05, seed=2024,
-                 force_rebuild=False,
-                 use_distance_score=True, use_anomaly_score=True,
+                 force_rebuild=False, coverage_radius=0.01,
+                 use_distance_score=True, use_anomaly_score=False,
                  use_aux_score=False):
         """Zero-shot UCR mode: when ``ingest_dir`` is given, the UCR corpus is
         ingested into a **persistent** main collection *at construction time*
@@ -106,6 +106,7 @@ class RAFA(BaseDetector):
         self.min_anomaly_rate = float(min_anomaly_rate)
         self.seed = int(seed)
         self.force_rebuild = bool(force_rebuild)
+        self.coverage_radius = float(coverage_radius)
         self.use_distance_score = bool(use_distance_score)
         self.use_anomaly_score = bool(use_anomaly_score)
         self.use_aux_score = bool(use_aux_score)
@@ -177,26 +178,37 @@ class RAFA(BaseDetector):
         return self
 
     def _ingest_main(self, main_db, windows, labels):
-        """Ingest ``windows`` (M x W) into ``main_db`` in a **single** pass.
+        """Ingest windows with coverage-radius dedup (k=1, skip near-duplicates).
 
-        Each window is ingested exactly once with its full metadata
-        (``norm_mean`` / ``norm_std`` / ``anomaly_score``) attached at ingest
-        time.  ``anomaly_score`` is the **ground-truth** label of the window's
-        timesteps (``labels``: (M, W) 0/1 array) — no retrieval from the
-        database being built, no second pass.
+        For each window: query k=1 from the DB; if
+        ``euclidean_distance / W < coverage_radius`` → skip (redundant).
+        Otherwise ingest with metadata ``norm_mean``/``norm_std`` only.
+        Stops early at ``max_size_collection`` samples.
         """
         M, W = windows.shape
-        means = windows.mean(axis=1)
-        stds = windows.std(axis=1)
-        metas = [
-            {
-                "norm_mean": float(means[i]),
-                "norm_std": float(stds[i]),
-                "anomaly_score": ",".join(str(int(v)) for v in labels[i]),
-            }
-            for i in range(M)
-        ]
-        return main_db.ingestTimeseriesBatch(windows, metas)
+        max_samples = self.max_size_collection
+        cr = self.coverage_radius
+
+        ids_out = [None] * M  # per-window aligned; None = not ingested
+        n_kept = 0
+        for i in range(M):
+            if n_kept >= max_samples:
+                break
+            w = windows[i].astype(float)
+            # Query k=1 for near-duplicate check
+            if n_kept > 0:
+                q = main_db.queryTimeseries(w, k=1)
+                dist = float(np.sqrt(max(q["scores"][0], 0.0)))
+                if dist / W < cr:
+                    continue  # redundant sample — skip
+            # Ingest
+            mid = main_db.ingestTimeseries(
+                w, {"norm_mean": float(w.mean()), "norm_std": float(w.std())}
+            )
+            ids_out[i] = mid
+            n_kept += 1
+        print(f"[RAFA] Ingested {n_kept}/{M} windows (coverage_radius={cr})", flush=True)
+        return ids_out
 
     def decision_function(self, X=None):
         """Inference: score windows against the main collection with the
