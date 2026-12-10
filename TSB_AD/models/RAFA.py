@@ -130,12 +130,12 @@ class RAFA(BaseDetector):
         """Filter hook: True if window is normal. Change here to alter criterion."""
         return not np.any(np.asarray(label_row) > 0)
 
-    def get_random_sample_ucr(self, dataset_dir, ucr_files, n_samples=1,
+    def get_random_sample_ucr(self, dataset_dir, ucr_files,
                               window_size_input=None, window_size_output=None):
-        """Sample n_samples random windows from UCR corpus.
+        """Infinite generator: yields one random (window, labels) pair per call.
 
         window_size_input  : raw window size extracted from the series (default: window_size_output)
-        window_size_output : size of the returned window (default: slidingWindow)
+        window_size_output : size of the yielded window (default: slidingWindow)
         input < output  -> upsample via linear interp
         input > output  -> downsample via linear interp
         """
@@ -144,46 +144,37 @@ class RAFA(BaseDetector):
         if window_size_input is None:
             window_size_input = window_size_output
 
-        if not hasattr(self, "_ucr_cache"):
-            xs, labs, nlist = [], [], []
-            for fname in ucr_files:
-                try:
-                    df = pd.read_csv(os.path.join(dataset_dir, fname)).dropna()
-                    x = df.iloc[:, 0].values.astype(float).ravel()
-                    lab = df.iloc[:, 1].values.astype(np.uint8).ravel()
-                except Exception:
-                    continue
-                if len(x) < 2 or len(lab) < 2:
-                    continue
-                xs.append(x); labs.append(lab); nlist.append(len(x))
-            if not xs:
-                raise RuntimeError(f"No usable UCR files under {dataset_dir}")
-            self._ucr_cache = (xs, labs, nlist)
-        xs, labs, nlist = self._ucr_cache
+        xs, labs = [], []
+        for fname in ucr_files:
+            try:
+                df = pd.read_csv(os.path.join(dataset_dir, fname)).dropna()
+                x = df.iloc[:, 0].values.astype(float).ravel()
+                lab = df.iloc[:, 1].values.astype(np.uint8).ravel()
+            except Exception:
+                continue
+            if len(x) >= window_size_input and len(lab) >= window_size_input:
+                xs.append(x); labs.append(lab)
+        if not xs:
+            raise RuntimeError(f"No usable UCR files under {dataset_dir}")
 
+        total_len = sum(len(x) - window_size_input for x in xs)
         rng = np.random.default_rng(self.seed)
-        file_bounds = np.cumsum([max(0, n - window_size_input) for n in nlist])
-        total = int(file_bounds[-1])
-        if total == 0:
-            raise RuntimeError("No UCR series long enough for window_size_input")
-        offsets = np.concatenate([[0], file_bounds[:-1]])
-
-        windows_out = np.empty((n_samples, window_size_output), dtype=float)
-        labels_out = np.empty((n_samples, window_size_output), dtype=np.uint8)
-        for s in range(n_samples):
-            flat = int(rng.integers(0, total))
-            fidx = int(np.searchsorted(file_bounds, flat, side="right"))
-            local = flat - int(offsets[fidx])
-            raw = xs[fidx][local:local + window_size_input]
-            raw_lab = labs[fidx][local:local + window_size_input]
+        while True:
+            flat = int(rng.integers(0, total_len))
+            for i, x in enumerate(xs):
+                span = len(x) - window_size_input
+                if flat <= span:
+                    raw = x[flat:flat + window_size_input]
+                    raw_lab = labs[i][flat:flat + window_size_input]
+                    break
+                flat -= span + 1
             if window_size_input == window_size_output:
-                windows_out[s] = raw; labels_out[s] = raw_lab
+                yield raw, raw_lab
             else:
                 x_orig = np.arange(window_size_input, dtype=float)
                 x_new = np.linspace(0, window_size_input - 1, window_size_output)
-                windows_out[s] = np.interp(x_new, x_orig, raw)
-                labels_out[s] = np.interp(x_new, x_orig, raw_lab.astype(float)).astype(np.uint8)
-        return windows_out, labels_out
+                yield (np.interp(x_new, x_orig, raw),
+                       np.interp(x_new, x_orig, raw_lab.astype(float)).astype(np.uint8))
 
     def _ingest_main(self, main_db, dataset_dir, ucr_files):
         """Ingest normal UCR windows in a while loop until max_windows.
@@ -200,17 +191,17 @@ class RAFA(BaseDetector):
         n_checked = 0
         consec_skip = 0
         max_consec_skip = 5000  # liveness guard: corpus saturated when no new window survives
+        gen = self.get_random_sample_ucr(
+            dataset_dir, ucr_files, window_size_input=W_in, window_size_output=W_out
+        )
         while n_kept < max_samples and consec_skip < max_consec_skip:
-            windows, labels = self.get_random_sample_ucr(
-                dataset_dir, ucr_files, n_samples=1,
-                window_size_input=W_in, window_size_output=W_out
-            )
+            w, labels = next(gen)
             n_checked += 1
             # Filter: window must be totally free of anomalies
-            if not self._window_is_normal(labels[0]):
+            if not self._window_is_normal(labels):
                 consec_skip += 1
                 continue
-            w = windows[0].astype(float)
+            w = np.asarray(w, dtype=float)
             # Dedup: dist / sqrt(W) < cr -> skip (window already represented)
             if n_kept > 0:
                 q = main_db.queryTimeseries(w, k=1)
