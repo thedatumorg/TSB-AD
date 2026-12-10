@@ -349,7 +349,7 @@ Optimal_Uni_algo_HP_dict = {
     'VERITY_AD': {},
     'RAFA': {'slidingWindow': 100, 'n_neighbors': 1, 'max_distance': 1.0, 'n_jobs': 1,
              'use_distance_score': True, 'use_anomaly_score': True, 'use_aux_score': False},
-    'RAFA_ZS': {'slidingWindow': 100, 'n_neighbors': 10, 'max_distance': 1.0, 'n_jobs': 1,
+    'RAFA_ZS': {'slidingWindow': 100, 'n_neighbors': 1, 'max_distance': 1.0, 'n_jobs': 1,
                 'use_distance_score': True, 'use_anomaly_score': False, 'use_aux_score': False,
                 'coverage_radius': 0.08},
 }

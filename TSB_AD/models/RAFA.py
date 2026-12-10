@@ -314,29 +314,10 @@ class RAFA(BaseDetector):
             W = max(2, min(W, n - 1))
         windows = np.asarray(Window(window=W).convert(X), dtype=float)
 
-        if self.use_aux_score:
-            aux_db = self._aux_db if self._aux_db is not None else self._open_aux()
-        else:
-            aux_db = None
-        # Query windows are scored against the ingested normal pool.  No
-        # self-exclusion is needed: in zero-shot inference the test windows are
-        # never present in the main DB (ingest = UCR corpus only), so there is
-        # nothing to exclude.
-        window_scores = self._infer_pass(windows, self._main_db, aux_db)
-
-        # Per-window anomaly = mean distance across the window (raw, unbounded,
-        # flat-scaled). Remap through a saturating sigmoid curve anchored at
-        #   d = 0 -> 0.0   (perfect match  -> normal)
-        #   d = 1 -> 0.5
-        #   d -> inf -> 1.0 (far from normal pool -> anomaly)
-        # d/(d+1) is the sigmoid-shaped curve satisfying both anchors (a plain
-        # logistic is 0.5 at d=0 and cannot hit 0->0). Compresses the wide raw
-        # distance range into (0,1) so rank ordering is less dominated by a few
-        # extreme windows.
-        win_mean = window_scores.mean(axis=1)
-        win_mean = win_mean / (win_mean + 1.0)
-
-        self.decision_scores_ = self._pad_to_full(win_mean, n, W)
+        # k=1 distance-only score: no aux self-updating, no self-exclusion
+        # (zero-shot — test windows are never in the UCR main DB).
+        window_scores = self._infer_pass(windows, self._main_db)
+        self.decision_scores_ = self._pad_to_full(window_scores, n, W)
         return self.decision_scores_
 
     def _open_aux(self):
@@ -430,56 +411,23 @@ class RAFA(BaseDetector):
             self._main_persistent = False
             self._closed = True
 
-    def _infer_pass(self, windows, main_db, aux_db):
-        """Full inference scoring (M x W): distance + anomaly + auxiliar terms.
+    def _infer_pass(self, windows, main_db):
+        """Score each window by its k=1 nearest-neighbour distance.
 
-        Low-scoring windows are ingested back into ``aux_db`` (self-updating),
-        exactly as in the EEG ``infer`` loop.
+        Returns (M,)  score per window.
+        Score = d / (d + max_distance)
+        where d = sqrt(sq_L2_dist) / sqrt(W)
+
+        Anchors: d=0 → 0 (identical), d=max_distance → 0.5, d→∞ → 1.
         """
         M, W = windows.shape
-        scores = np.zeros((M, W), dtype=float)
-        aux_count = 0
-
-        # Window by window: normalize *this* window, retrieve *this* window's
-        # nearest neighbours from the main DB, score from them — never a
-        # batch-wide query/normalization.
+        scores = np.zeros(M, dtype=float)
         for i in range(M):
             ts = self._zscore(windows[i])
-            q = main_db.queryTimeseries(ts, k=self.n_neighbors)
-            retrieved = self._as_2d(q["retrieved"])
-            q_meta, q_scores = q["metadata"], np.asarray(q["scores"], float)
-
-            mask = (q_scores < self.max_distance * W).astype(float)
-            count = float(mask.sum())
-            queried = (retrieved * mask[:, None]).sum(axis=0) / count if count > 0 else retrieved[0]
-
-            terms = []
-            if self.use_distance_score:
-                terms.append(np.abs(ts - queried))
-            if self.use_anomaly_score:
-                ras = self._retrieved_anomaly_score(q_meta, q_scores, W)
-                if ras is not None:
-                    terms.append(ras)
-            if self.use_aux_score:
-                aux = self._aux_cluster_score(ts, aux_db, aux_count)
-                if aux is not None:
-                    terms.append(aux)
-            if not terms:
-                terms.append(np.zeros(W))
-
-            combined = np.mean(np.stack(terms, axis=0), axis=0)
-            combined = np.maximum(combined, 0.0)  # ReLU
-            scores[i] = combined
-
-            if self.use_aux_score:
-                if aux_count >= self.max_size_collection:
-                    aux_db.deleteRandomEntry(1)
-                    aux_count -= 1
-                # Semi-supervised: ingest every incoming window (no normality
-                # decision); the cluster test decides anomaly at query time.
-                aux_db.ingestTimeseries(ts, {"collection": "aux"})
-                aux_count += 1
-
+            q = main_db.queryTimeseries(ts, k=1)
+            sq_dist = float(q["scores"][0])
+            d = math.sqrt(sq_dist) / math.sqrt(W)
+            scores[i] = d / (d + self.max_distance)
         return scores
 
     @staticmethod
