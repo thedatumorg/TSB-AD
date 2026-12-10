@@ -1,3 +1,21 @@
 Evaluation results computed based on the lasted version of [VUS](https://arxiv.org/abs/2502.13318).
 
 The implemention in [`get_metrics`](https://github.com/TheDatumOrg/TSB-AD/blob/dce9e5e5ec14ffb82787315dbf1a8564c7bb9f47/TSB_AD/evaluation/metrics.py#L3) is up-to-date.
+
+## Reproducibility & Version Provenance (`multi_mergedTable_VUS-PR.csv`)
+
+The baseline detector columns in [`multi_mergedTable_VUS-PR.csv`](https://github.com/TheDatumOrg/TSB-AD/blob/main/benchmark_exp/benchmark_eval_results/multi_mergedTable_VUS-PR.csv) (and [`uni_mergedTable_VUS-PR.csv`](https://github.com/TheDatumOrg/TSB-AD/blob/main/benchmark_exp/benchmark_eval_results/uni_mergedTable_VUS-PR.csv)) were originally uploaded in [`35ba9c3`](https://github.com/TheDatumOrg/TSB-AD/commit/35ba9c3b637fb62767c7bc9686aaf21cd21d755d) (2024-11-29; re-serialized in [`82484f0`](https://github.com/TheDatumOrg/TSB-AD/commit/82484f04427cb1a6f9265063a7a81594310d5d8a)) and have not been recomputed after subsequent changes to the statistical detectors.
+
+At [`35ba9c3`](https://github.com/TheDatumOrg/TSB-AD/commit/35ba9c3b637fb62767c7bc9686aaf21cd21d755d), the statistical detectors and `Optimal_Multi_algo_HP_dict` matched [`f2bf6b3`](https://github.com/TheDatumOrg/TSB-AD/commit/f2bf6b3c672b5de9eb5b684c142574e3602bfb76) (2024-11-06):
+
+- **Point-wise multivariate input (`sub=False`)**: `run_IForest`, `run_PCA`, `run_LOF`, `run_HBOS`, `run_OCSVM`, `run_MCD`, and `run_KNN` in `TSB_AD/model_wrapper.py` passed `sub=False`, and each detector gated `Window.convert` on `n_features == 1 and self.sub`. Multivariate inputs (`n_features > 1`) therefore skipped sliding-window conversion.
+- **Normalization**: `IForest`, `LOF`, `HBOS`, `KNN`, `MCD`, `OCSVM`, `CBLOF`, `COPOD`, and `EIF` applied `zscore(X, axis=1, ddof=1)` (across channels per timestamp). `PCA` did not call `zscore` at `f2bf6b3`; it applied `standardizer(X, keep_scalar=True)` (`StandardScaler` along `axis=0`) and `zero_pruning`.
+- **Hyperparameters**: `Optimal_Multi_algo_HP_dict` in `TSB_AD/HP_list.py` used `'IForest': {'n_estimators': 25, 'max_features': 0.8}`, `'LOF': {'n_neighbors': 50, 'metric': 'euclidean'}`, and `'PCA': {'n_components': 0.25}` (unchanged on `main`).
+
+Later commits changed runtime behavior for these detectors without regenerating the baseline CSV columns:
+
+1. **[`684d383`](https://github.com/TheDatumOrg/TSB-AD/commit/684d3838a3d740e3fc48242baf0d06681ac43c28) (2025-01-17, included in `TSB-AD 1.5`)**: Added multivariate support to `Window.convert` and removed the `n_features == 1 and self.sub` guard in `IForest`, `PCA`, `LOF`, `HBOS`, `KNN`, `MCD`, and `OCSVM`. `run_IForest` and `run_PCA` switched to `slidingWindow=100` by default (applying 100-step sliding windows to multivariate inputs), while `run_LOF`, `run_HBOS`, `run_KNN`, `run_MCD`, and `run_OCSVM` defaulted to `slidingWindow=1` (effectively still point-wise).
+2. **[`6342f12`](https://github.com/TheDatumOrg/TSB-AD/commit/6342f12dc03157a69546c5834e37d4d171ea409c) (2025-01-19, included in `TSB-AD 1.5`)**: Added `normalize=True` (`zscore(X, axis=1, ddof=1)` for `n_features > 1`) to `PCA`.
+3. **[`9179dee`](https://github.com/TheDatumOrg/TSB-AD/commit/9179dee3ec2eea0ae27addd9ff8406874757d652) (2026-09-14, PR #79)**: Changed multivariate normalization from `zscore(X, axis=1, ddof=1)` to per-channel `zscore(X, axis=0, ddof=0)` across `IForest`, `PCA`, `LOF`, `HBOS`, `KNN`, `MCD`, `OCSVM`, `CBLOF`, `COPOD`, `EIF`, and `FFT`, and removed the per-sample `MinMaxScaler` in `OCSVM`.
+
+As a result, re-running `IForest` or `PCA` on `TSB-AD 1.5`, or any of the statistical detectors above on current `main`, will differ from the baseline columns in `multi_mergedTable_VUS-PR.csv`. To reproduce those baseline columns exactly, check out [`35ba9c3`](https://github.com/TheDatumOrg/TSB-AD/commit/35ba9c3b637fb62767c7bc9686aaf21cd21d755d) (or [`f2bf6b3`](https://github.com/TheDatumOrg/TSB-AD/commit/f2bf6b3c672b5de9eb5b684c142574e3602bfb76) for the statistical detector implementations).
