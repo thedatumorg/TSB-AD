@@ -226,7 +226,6 @@ class RAFA(BaseDetector):
         """
         max_samples = self.max_windows
         cr = self.coverage_radius
-        W_base = int(self.window_target)
         n_kept = 0
         n_checked = 0
         consec_skip = 0
@@ -235,20 +234,26 @@ class RAFA(BaseDetector):
         while n_kept < max_samples and consec_skip < max_consec_skip:
             aug_list = next(gen)  # generator already yields anomaly-free windows
             n_checked += 1
-            # Base window (first augmented sample) is the one ingested to the
-            # main DB; the extra augmented sizes are exposed for downstream use.
-            w = np.asarray(aug_list[0], dtype=float)
-            # Dedup: dist / sqrt(W) < cr -> skip (window already represented)
+            # Dedup: check EVERY window in the draw; if any is close to the
+            # existing pool, skip the whole draw (already represented).
             if n_kept > 0:
-                q = main_db.queryTimeseries(w, k=1)
-                dist = float(np.sqrt(max(q["scores"][0], 0.0)))
-                if dist / math.sqrt(W_base) < cr:
+                dup = False
+                for w in aug_list:
+                    w = np.asarray(w, dtype=float)
+                    q = main_db.queryTimeseries(w, k=1)
+                    dist = float(np.sqrt(max(q["scores"][0], 0.0)))
+                    if dist / math.sqrt(len(w)) < cr:
+                        dup = True
+                        break
+                if dup:
                     consec_skip += 1
                     continue
-            main_db.ingestTimeseries(
-                w, {"norm_mean": float(w.mean()), "norm_std": float(w.std())}
-            )
-            n_kept += 1
+            for w in aug_list:
+                w = np.asarray(w, dtype=float)
+                main_db.ingestTimeseries(
+                    w, {"norm_mean": float(w.mean()), "norm_std": float(w.std())}
+                )
+            n_kept += len(aug_list)
             consec_skip = 0
             if n_checked % 500 == 0:
                 print(f"[RAFA] Ingested {n_kept}/{max_samples} (checked {n_checked})", flush=True)
