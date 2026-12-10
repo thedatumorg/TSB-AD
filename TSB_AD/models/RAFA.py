@@ -122,9 +122,6 @@ class RAFA(BaseDetector):
                 "require 0 < max_anomaly_cluster < min_k, got "
                 f"{self.max_anomaly_cluster} and {self.min_k}"
             )
-        self._cluster_score_coeffs = self._fit_cluster_score(
-            self.min_k, self.max_anomaly_cluster
-        )
         self.max_windows = int(max_windows)
         self.seed = int(seed)
         self.force_rebuild = bool(force_rebuild)
