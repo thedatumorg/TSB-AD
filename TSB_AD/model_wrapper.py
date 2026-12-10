@@ -229,7 +229,9 @@ def run_RAFA(data_train, data_test, slidingWindow=100, n_neighbors=1, max_distan
 def run_RAFA_ZS(data, slidingWindow=100, n_neighbors=1, max_distance=1.0, n_jobs=1,
                 ingest_dir=None, ingest_db=None,
                 use_distance_score=True, use_anomaly_score=True, use_aux_score=False,
-                coverage_radius=0.01, force_rebuild=False):
+                coverage_radius=0.01, force_rebuild=False,
+                window_target=None, window_sizes=None,
+                max_iterations_per_loop=100000):
     from .models.RAFA import RAFA
     if ingest_dir is None:
         repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -243,7 +245,10 @@ def run_RAFA_ZS(data, slidingWindow=100, n_neighbors=1, max_distance=1.0, n_jobs
                use_anomaly_score=use_anomaly_score,
                use_aux_score=use_aux_score,
                coverage_radius=coverage_radius,
-               force_rebuild=force_rebuild)
+               force_rebuild=force_rebuild,
+               window_target=window_target,
+               window_sizes=window_sizes,
+               max_iterations_per_loop=max_iterations_per_loop)
     score = clf.decision_function(data)  # inference only
     clf.close()                          # keeps persistent UCR main DB; drops aux
     return score.ravel()
