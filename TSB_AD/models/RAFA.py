@@ -145,13 +145,19 @@ class RAFA(BaseDetector):
         All usable files are loaded into RAM once (``self._x``,
         ``self._labels``, ``self._fnames``); :meth:`reset_generator` frees them.
 
-        Yields per ``next()``: (wins, labels) where ``wins`` is a list of
-        windows (one per capture size, each of length ``window_target``) and
-        ``labels`` is the target-length label window centred the same way.
+        Only anomaly-free windows are produced: the generator checks the
+        biggest capture window (widest range) and discards the draw if it
+        contains any anomaly (all smaller windows are subsets of that range,
+        so they are clean too).
+
+        Yields per ``next()``: ``wins`` — a list of windows (one per capture
+        size, each resampled to length ``window_target``). No labels.
         """
         target = int(self.window_target)
-        capture = [int(t) for t in self.window_sizes]
-        max_w = max(capture)
+        # Ordered biggest-first, no duplicates: checking the biggest window's
+        # range for anomalies is enough (all smaller ones are subsets of it).
+        capture = sorted({int(t) for t in self.window_sizes}, reverse=True)
+        max_w = capture[0]
         half = max_w // 2
 
         # Load every usable file into RAM once.
@@ -174,7 +180,6 @@ class RAFA(BaseDetector):
 
         while True:
             x = None
-            lab = None
             for _ in range(self.max_iterations_per_loop):
                 fi = int(rng.integers(0, n))
                 lo = half
@@ -184,8 +189,12 @@ class RAFA(BaseDetector):
                 if key in self._seen:
                     continue
                 self._seen.add(key)
-                x = self._x[fi]
                 lab = self._labels[fi]
+                # Filter here: the biggest window spans the widest range; if it
+                # is clean, every smaller window (a subset of that range) is too.
+                if not self._window_is_normal(lab[center - half:center + half + 1]):
+                    continue
+                x = self._x[fi]
                 break
             if x is None:
                 continue  # corpus exhausted for this size; keep re-rolling
@@ -201,17 +210,7 @@ class RAFA(BaseDetector):
                     x_new = np.linspace(0, len(raw) - 1, target)
                     tgt = np.interp(x_new, np.arange(len(raw), dtype=float), raw)
                 wins.append(tgt)
-            # Target-length label window centred the same way.
-            h = target // 2
-            s = max(0, center - h)
-            e = min(len(lab), center + h)
-            raw_lab = lab[s:e].astype(float)
-            if len(raw_lab) == 1:
-                lab_tgt = np.full(target, raw_lab[0]).astype(np.uint8)
-            else:
-                lab_tgt = np.interp(np.linspace(0, len(raw_lab) - 1, target),
-                                    np.arange(len(raw_lab), dtype=float), raw_lab).astype(np.uint8)
-            yield wins, lab_tgt
+            yield wins
 
     def reset_generator(self):
         """Free all in-RAM corpus state held by :meth:`get_random_sample_ucr`."""
@@ -220,11 +219,10 @@ class RAFA(BaseDetector):
                 delattr(self, attr)
 
     def _ingest_main(self, main_db, dataset_dir, ucr_files):
-        """Ingest normal UCR windows in a while loop until max_windows.
+        """Ingest anomaly-free UCR windows in a while loop until max_windows.
 
-        Each iteration: sample one window via get_random_sample_ucr,
-        filter (must be totally free of anomalies), dedup (dist/sqrt(W) < cr),
-        then ingest.
+        Each iteration: pull one (already anomaly-free) window from
+        get_random_sample_ucr, dedup (dist/sqrt(W) < cr), then ingest.
         """
         max_samples = self.max_windows
         cr = self.coverage_radius
@@ -235,12 +233,8 @@ class RAFA(BaseDetector):
         max_consec_skip = 5000  # liveness guard: corpus saturated when no new window survives
         gen = self.get_random_sample_ucr(dataset_dir, ucr_files)
         while n_kept < max_samples and consec_skip < max_consec_skip:
-            aug_list, labels = next(gen)
+            aug_list = next(gen)  # generator already yields anomaly-free windows
             n_checked += 1
-            # Filter: window must be totally free of anomalies
-            if not self._window_is_normal(labels):
-                consec_skip += 1
-                continue
             # Base window (first augmented sample) is the one ingested to the
             # main DB; the extra augmented sizes are exposed for downstream use.
             w = np.asarray(aug_list[0], dtype=float)
