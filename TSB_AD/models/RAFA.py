@@ -189,9 +189,17 @@ class RAFA(BaseDetector):
         max_samples = self.max_size_collection
         cr = self.coverage_radius
 
+        # Ingest ONLY normal windows: any window with a 1 in its label slice
+        # is anomalous and excluded.  (labels=None → no GT available → keep all.)
+        if labels is not None and labels.shape[0] == M:
+            normal_mask = ~np.any(labels > 0, axis=1)
+            eligible = np.where(normal_mask)[0]
+        else:
+            eligible = np.arange(M)
+
         ids_out = [None] * M  # per-window aligned; None = not ingested
         n_kept = 0
-        for i in range(M):
+        for i in eligible:
             if n_kept >= max_samples:
                 break
             w = windows[i].astype(float)
