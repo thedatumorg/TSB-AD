@@ -71,14 +71,6 @@ class VectorDB:
         )
 
     # ------------------------------------------------------------------ #
-    def clear(self):
-        """Remove all documents from the current collection."""
-        if self._collection is not None:
-            data = self._collection.get(include=[])
-            if data["ids"]:
-                self._collection.delete(ids=data["ids"])
-
-    # ------------------------------------------------------------------ #
     def ingest(self, Z: np.ndarray, batch_size: int = 2000):
         """Add already-z-scored windows to the collection.
 
@@ -93,12 +85,11 @@ class VectorDB:
         """
         Z = np.atleast_2d(np.ascontiguousarray(Z, dtype=np.float64))
         M = Z.shape[0]
-        z_list = Z.tolist()  # serialise once, reuse per batch
         for s in range(0, M, batch_size):
             e = min(s + batch_size, M)
             self._collection.add(
                 ids=[str(i) for i in range(s, e)],
-                embeddings=z_list[s:e],
+                embeddings=Z[s:e].tolist(),
             )
 
     # ------------------------------------------------------------------ #
@@ -127,13 +118,12 @@ class VectorDB:
 
         ids_arr = np.full((M, k_fetch), -1, dtype=np.int64)
         dists_arr = np.full((M, k_fetch), np.nan, dtype=np.float64)
-        z_list = Z.tolist()
 
         for s in range(0, M, batch_size):
             e = min(s + batch_size, M)
             result = self._collection.query(
                 n_results=k_fetch,
-                query_embeddings=z_list[s:e],
+                query_embeddings=Z[s:e].tolist(),
                 include=["distances"],
             )
             for r in range(e - s):
@@ -142,7 +132,6 @@ class VectorDB:
                 n_dists = result["distances"][r]
                 n = len(n_ids) if n_ids is not None else 0
                 if n > 0:
-                    # Chroma returns IDs as strings; convert explicitly to int64
-                    ids_arr[row, :n] = np.array([int(x) for x in n_ids], dtype=np.int64)
+                    ids_arr[row, :n] = np.asarray(n_ids).astype(np.int64)
                     dists_arr[row, :n] = np.asarray(n_dists, dtype=np.float64)
         return ids_arr, dists_arr
