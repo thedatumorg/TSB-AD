@@ -15,10 +15,11 @@ Key ideas:
 
 Notes
 -----
-tau counts *rows*, not *occurrences*.  A single lookalike window
-contributes up to ~W adjacent rows to the HNSW neighbour list (all
-shifted by < W positions), so ``tau_min`` smaller than ~W/2 is
-effectively "seen at least once elsewhere".
+tau counts *distinct genuine neighbours* — windows at index distance
+>= W from the query (not a trivial same-series overlap).  A single
+lookalike region can still contribute ~W adjacent neighbours to the
+HNSW neighbour list, so ``tau_min`` smaller than ~W/2 is effectively
+"seen at least once elsewhere".
 """
 
 from __future__ import annotations
@@ -59,7 +60,7 @@ class RAFA(BaseDetector):
     """
 
     def __init__(self, slidingWindow=64, p=0.5, expected_anomaly_rate=0.10,
-                 tau_min=5, tau_max=500, lo_q=5, hi_q=85, margin=20,
+                 tau_min=5, tau_max=5000, lo_q=5, hi_q=85, margin=20,
                  n_jobs=1, contamination=0.1):
         super().__init__(contamination=contamination)
         self.slidingWindow = int(slidingWindow)
@@ -225,4 +226,6 @@ class RAFA(BaseDetector):
                 shutil.rmtree(self._db_dir, ignore_errors=True)
                 self._db_dir = None
             self._db = None
+        self._calib_lo = self._calib_hi = self._calib_r = None
+        self._tau = None
         return self
