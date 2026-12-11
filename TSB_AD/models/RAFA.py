@@ -1,14 +1,21 @@
-"""RAFA — self-reference kNN anomaly scoring (Chroma-backed).
+"""RAFA — self-reference far-neighbour anomaly scoring (Chroma-backed).
 
-Each sliding window is scored against the series' *own* windows: retrieve the
-k nearest windows (excluding itself) via a Chroma HNSW collection, build a
-local normal reference as the mean of the relevant neighbours (L2 distance <
-``max_distance * W``), and score the window by its L1 distance to that
-reference.  Windows far from their own local context are anomalous.
+All sliding windows of a series are ingested into one temporary Chroma
+HNSW collection (cleaned up afterwards).  Every window then retrieves its
+``k`` nearest neighbours (excluding itself) and counts how many of them are
+*far* (L2 distance > ``anomaly_distance``).  That far-neighbour count ``c``
+is mapped to a [0, 1] anomaly score with a logistic curve anchored at:
+
+    c = 0              -> 0    (all k neighbours close  => normal)
+    c = k - C          -> 0.5  (C = max_anomalies_cluster)
+    c = k              -> 1    (all k neighbours far    => anomalous)
+
+Windows whose own neighbourhood is mostly far from them are the anomalies.
 """
 
 from __future__ import annotations
 
+import shutil
 import tempfile
 import uuid
 
@@ -19,26 +26,30 @@ from .vector_db import VectorDB
 
 
 class RAFA(BaseDetector):
-    """Self-reference kNN anomaly detector.
+    """Self-reference far-neighbour count anomaly detector.
 
     Parameters
     ----------
     slidingWindow : int
         Window length (timesteps) used for retrieval and scoring.
-    n_neighbors : int
-        Number of self nearest neighbours (k) per window.
-    max_distance : float
-        Neighbour relevance threshold, scaled by window length.
+    k_query : int
+        Number of self nearest neighbours retrieved per window.
+    max_anomalies_cluster : int
+        Sigmoid anchor offset C: far count ``k - C`` maps to 0.5.
+    anomaly_distance : float
+        Distance threshold above which a neighbour counts as "far".
     n_jobs : int
         Accepted for API compatibility (unused; Chroma handles parallelism).
     """
 
-    def __init__(self, slidingWindow=100, n_neighbors=5, max_distance=1.0,
-                 n_jobs=1, contamination=0.1):
+    def __init__(self, slidingWindow=100, k_query=100,
+                 max_anomalies_cluster=5, anomaly_distance=0.5, n_jobs=1,
+                 contamination=0.1):
         super().__init__(contamination=contamination)
         self.slidingWindow = int(slidingWindow)
-        self.n_neighbors = int(n_neighbors)
-        self.max_distance = float(max_distance)
+        self.k_query = int(k_query)
+        self.max_anomalies_cluster = int(max_anomalies_cluster)
+        self.anomaly_distance = float(anomaly_distance)
         self.n_jobs = int(n_jobs)
         self._db_dir = None
         self._db = None
@@ -51,19 +62,31 @@ class RAFA(BaseDetector):
             return np.atleast_2d(x).T
         return np.array([x[i:i + w] for i in range(n - w + 1)])
 
+    @staticmethod
+    def _sigmoid(far, k, cluster):
+        """Logistic map anchored at far=0 -> ~0, far=k-C -> 0.5, far=k -> ~1.
+
+        ``1 / (1 + exp(-a * (far - (k - C))))`` with
+        ``a = log(999) / C`` so the top anchor lands at 0.999 and the bottom
+        at ~0 (e.g. k=100, C=5: a = 1.38).
+        """
+        c = max(cluster, 1)
+        a = np.log(999.0) / c
+        mid = max(k - c, 0)
+        return 1.0 / (1.0 + np.exp(-a * (np.asarray(far, dtype=float) - mid)))
+
     def _score_windows(self, Xw):
-        M = Xw.shape[0]
+        M, W = Xw.shape
+        k = min(self.k_query, max(M - 1, 1))
         self._db.ingestTimeseriesBatch(Xw)
-        neigh, dists = self._db.queryTimeseriesBatch(
-            Xw, k=self.n_neighbors, exclude_row=list(range(M)))
-        limit = self.max_distance * Xw.shape[1]
-        mask = dists < limit
-        # per-row neighbour mean over relevant neighbours (fallback: all)
-        nnz = mask.sum(axis=1)
-        ref = (neigh * mask[:, :, None]).sum(axis=1) / np.where(
-            mask.any(axis=1), nnz, neigh.shape[1])[:, None]
-        qz = (Xw - Xw.mean(axis=1, keepdims=True)) / (Xw.std(axis=1, keepdims=True) + 1e-6)
-        return np.abs(qz - ref).sum(axis=1)
+        _, dists = self._db.queryTimeseriesBatch(
+            Xw, k=k, exclude_row=list(range(M)))
+        # Normalise raw L2 to per-dimension RMS so ``anomaly_distance`` is
+        # scale-free (identical windows -> 0, orthogonal z-scored windows ->
+        # ~sqrt(2)). On this scale, 0.5 ~ cosine-similarity below ~0.875.
+        rms = dists / np.sqrt(max(W, 1))
+        far = (rms > self.anomaly_distance).sum(axis=1)
+        return self._sigmoid(far, k, self.max_anomalies_cluster), far, k
 
     # ------------------------------------------------------------------ #
     def fit(self, X, y=None):
@@ -74,7 +97,7 @@ class RAFA(BaseDetector):
         self._db = VectorDB(path=self._db_dir)
         self._db.setCollection("rafa", uuid.uuid4().hex)
 
-        wscores = self._score_windows(Xw)
+        wscores, far, k = self._score_windows(Xw)
 
         # pad per-window scores back to per-timestep resolution (mean overlap)
         M = len(wscores)
@@ -86,6 +109,8 @@ class RAFA(BaseDetector):
         count = (hi - lo + 1).astype(float)
         score = np.where(count > 0, raw / np.maximum(count, 1), 0.0)
         self.decision_scores_ = score
+        self.far_counts_ = far
+        self.effective_k_ = k
         return self._set_n_classes(y)._process_decision_scores()
 
     def decision_function(self, X):
@@ -95,7 +120,6 @@ class RAFA(BaseDetector):
         """Release the Chroma client and drop the temporary DB directory."""
         if self._db is not None:
             self._db.close()
-            import shutil
             shutil.rmtree(self._db_dir, ignore_errors=True)
             self._db = None
         return self

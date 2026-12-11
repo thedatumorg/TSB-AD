@@ -219,11 +219,12 @@ def run_KNN(data, slidingWindow=1, n_neighbors=10, method='largest', n_jobs=1):
     score = clf.decision_scores_
     return score.ravel()
 
-def run_RAFA_ZS(data, slidingWindow=100, n_neighbors=5, max_distance=1.0, n_jobs=1,
-                contamination=0.1):
+def run_RAFA_ZS(data, slidingWindow=100, k_query=100, max_anomalies_cluster=5,
+                anomaly_distance=0.5, n_jobs=1, contamination=0.1):
     from .models.RAFA import RAFA
-    clf = RAFA(slidingWindow=slidingWindow, n_neighbors=n_neighbors,
-               max_distance=max_distance, n_jobs=n_jobs,
+    clf = RAFA(slidingWindow=slidingWindow, k_query=k_query,
+               max_anomalies_cluster=max_anomalies_cluster,
+               anomaly_distance=anomaly_distance, n_jobs=n_jobs,
                contamination=contamination)
     try:
         clf.fit(data)
