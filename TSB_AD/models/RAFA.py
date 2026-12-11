@@ -11,15 +11,16 @@ Key ideas:
   neighbours within ``|dt| < W`` are discarded (same-series overlap).
 - Score: ``d_tau`` = RMS distance to the tau-th genuine neighbour.
   Calibration percentiles give a continuous [~0, ~1+] scale.
-- Binary decision ``d_tau > r`` is equivalent to ``score_w > p``.
+- Binary decision ``d_tau > r`` is equivalent to ``score_w > p``
+  (``r = lo + p * denom`` uses the same denominator as the score).
 
 Notes
 -----
-tau counts *distinct genuine neighbours* — windows at index distance
->= W from the query (not a trivial same-series overlap).  A single
-lookalike region can still contribute ~W adjacent neighbours to the
-HNSW neighbour list, so ``tau_min`` smaller than ~W/2 is effectively
-"seen at least once elsewhere".
+``tau`` counts *neighbour rows*, not distinct regions: a single lookalike
+region can contribute up to ~W rows (one per adjacent index) to the
+filtered neighbour list, so a "tau-th neighbour" may lie in the same
+region the query has seen before.  ``tau`` is clamped to the number of
+valid rows, so small series degrade to nearest-genuine-neighbour.
 """
 
 from __future__ import annotations
@@ -48,11 +49,13 @@ class RAFA(BaseDetector):
     tau_min : int
         Lower clamp on tau.
     tau_max : int
-        Upper clamp on tau (cost cap).
+        Upper clamp on tau.  At 5000 it rarely binds on single-series DBs
+        (scale guard, not a cost cap).
     lo_q : float
         Calibration lower percentile (default 5).
-    hi_q : float
-        Calibration upper percentile (default 85, tied to anomaly rate).
+    hi_q : float, optional
+        Calibration upper percentile.  If None (default), derived from the
+        expected anomaly rate: ``hi_q = clip(100 * (1 - rate) - 5, 50, 99)``.
     margin : int
         Extra neighbours fetched beyond tau for HNSW recall.
     contamination : float
@@ -60,7 +63,7 @@ class RAFA(BaseDetector):
     """
 
     def __init__(self, slidingWindow=64, p=0.5, expected_anomaly_rate=0.10,
-                 tau_min=5, tau_max=5000, lo_q=5, hi_q=85, margin=20,
+                 tau_min=5, tau_max=5000, lo_q=5, hi_q=None, margin=20,
                  n_jobs=1, contamination=0.1):
         super().__init__(contamination=contamination)
         self.slidingWindow = int(slidingWindow)
@@ -69,6 +72,9 @@ class RAFA(BaseDetector):
         self.tau_min = int(tau_min)
         self.tau_max = int(tau_max)
         self.lo_q = float(lo_q)
+        if hi_q is None:
+            hi_q = float(np.clip(100.0 * (1.0 - self.expected_anomaly_rate) - 5.0,
+                                 50.0, 99.0))
         self.hi_q = float(hi_q)
         self.margin = int(margin)
         self.n_jobs = int(n_jobs)
@@ -173,7 +179,7 @@ class RAFA(BaseDetector):
 
         self._calib_lo = lo
         self._calib_hi = hi
-        self._calib_r = lo + self.p * (hi - lo)
+        self._calib_r = lo + self.p * denom
         self._tau = tau
         return scores, d_tau
 
@@ -192,14 +198,13 @@ class RAFA(BaseDetector):
         Xw = self._windows(X, W)
         M = Xw.shape[0]
 
-        # Create temp DB
+        # Create temp DB inside the try so a construction failure
+        # doesn't leak the temp dir.
         if self._db is not None:
             self.close()
-        self._db_dir = tempfile.mkdtemp(prefix="rafa_v2_")
-        self._db = VectorDB(path=self._db_dir)
-
-        # Score windows (try/finally ensures cleanup on exceptions)
         try:
+            self._db_dir = tempfile.mkdtemp(prefix="rafa_v2_")
+            self._db = VectorDB(path=self._db_dir)
             wscores, d_tau = self._score_windows(Xw)
         finally:
             self.close()
@@ -216,16 +221,25 @@ class RAFA(BaseDetector):
         return self._set_n_classes(y)._process_decision_scores()
 
     def decision_function(self, X):
+        """Return the scores computed during fit.
+
+        Note
+        ----
+        The detector is transductive: ``X`` is ignored and the returned
+        array always corresponds to the series passed to :meth:`fit`.
+        """
         return self.decision_scores_
 
     def close(self):
-        """Release the Chroma client and drop the temporary DB directory."""
+        """Release the Chroma client and drop the temporary DB directory.
+
+        Calibration attributes (``_calib_lo/_calib_hi/_calib_r/_tau``)
+        are intentionally preserved so callers can read them after fit.
+        """
         if self._db is not None:
             self._db.close()
             if self._db_dir is not None:
                 shutil.rmtree(self._db_dir, ignore_errors=True)
                 self._db_dir = None
             self._db = None
-        self._calib_lo = self._calib_hi = self._calib_r = None
-        self._tau = None
         return self
