@@ -12,6 +12,13 @@ Key ideas:
 - Score: ``d_tau`` = RMS distance to the tau-th genuine neighbour.
   Calibration (P5, P95 of d_tau) gives a continuous [0, ~1+] scale.
 - Binary decision ``d_tau > r`` is equivalent to ``score_w > p``.
+
+Notes
+-----
+tau counts *rows*, not *occurrences*.  A single lookalike window
+contributes up to ~W adjacent rows to the HNSW neighbour list (all
+shifted by < W positions), so ``tau_min`` smaller than ~W/2 is
+effectively "seen at least once elsewhere".
 """
 
 from __future__ import annotations
@@ -102,39 +109,24 @@ class RAFA(BaseDetector):
                                 self.tau_min, self.tau_max)
         k_fetch = tau + 2 * W + self.margin
 
-        # Ingest all windows with index-based IDs
-        start_times = np.arange(M)
-        self._db.ingest(Xw, start_times)
+        # Ingest all windows (row index = ID)
+        self._db.ingest(Xw)
 
         # Query k_fetch neighbours for each window
         nb_ids, nb_dists = self._db.query_batch(Xw, k_fetch=k_fetch)
 
-        # Filter trivial matches and compute d_tau
-        d_tau = np.full(M, np.inf, dtype=float)
-        for i in range(M):
-            my_t = start_times[i]
-            valid_dists = []
-            for j in range(nb_ids.shape[1]):
-                nb_id = nb_ids[i, j]
-                dist_sq = nb_dists[i, j]
-                if np.isnan(dist_sq) or dist_sq < 0:
-                    continue
-                # Parse neighbour index
-                try:
-                    nb_t = int(nb_id)
-                except (ValueError, TypeError):
-                    continue
-                # Trivial match: |dt| < W (single-series, always same series)
-                if abs(nb_t - my_t) < W:
-                    continue
-                valid_dists.append(dist_sq)
-            if len(valid_dists) < tau:
-                d_tau[i] = np.inf  # maximally sparse
-            else:
-                # tau-th valid neighbour (0-indexed: index tau-1)
-                # distances are already sorted ascending by Chroma
-                dist_sq_tau = valid_dists[tau - 1]
-                d_tau[i] = np.sqrt(max(dist_sq_tau, 0.0) / max(W, 1))
+        # --- Vectorised trivial-match filtering & d_tau ---
+        # nb_ids: (M, k_fetch) int64; nb_dists: (M, k_fetch) float
+        my_t = np.arange(M)[:, None]                     # (M, 1)
+        dt = np.abs(nb_ids - my_t)                       # (M, k_fetch)
+        valid = (nb_dists >= 0) & ~np.isnan(nb_dists) & (dt >= W)
+
+        # Replace invalid entries with +inf; keep original (ascending) order
+        masked = np.where(valid, nb_dists, np.inf)
+
+        # tau-th smallest (1-indexed) = partition at position tau-1
+        d_tau_sq = np.partition(masked, tau - 1, axis=1)[:, tau - 1]
+        d_tau = np.sqrt(d_tau_sq / max(W, 1))
 
         # Calibration (unsupervised, on finite d_tau values)
         finite = d_tau[np.isfinite(d_tau)]
@@ -180,7 +172,7 @@ class RAFA(BaseDetector):
             self.close()
         self._db_dir = tempfile.mkdtemp(prefix="rafa_v2_")
         self._db = VectorDB(path=self._db_dir)
-        self._db.setCollection("rafa_v2")
+        self._db.set_collection("rafa_v2")
 
         # Score windows
         wscores, d_tau = self._score_windows(Xw)

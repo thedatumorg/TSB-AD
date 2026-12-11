@@ -1,9 +1,12 @@
 """Chroma-backed vector database for z-scored time-series windows.
 
 Provides index-based ID ingestion and batched kNN queries returning only
-neighbour IDs and distances (no embeddings).  Distances are squared L2 as
+neighbour IDs and squared L2 distances.  Distances are squared L2 as
 returned by Chroma's ``hnsw:space="l2"`` — convert at the call site:
-``rms = sqrt(max(d, 0) / W)``.
+``rms = sqrt(max(d, 0))``.
+
+The caller is responsible for z-scoring rows before calling ``ingest``
+and ``query_batch`` so that both sides see the same geometry.
 """
 
 from __future__ import annotations
@@ -11,7 +14,6 @@ from __future__ import annotations
 import numpy as np
 import chromadb
 from chromadb.config import Settings
-from chromadb.errors import InvalidCollectionException
 
 
 class VectorDB:
@@ -45,95 +47,100 @@ class VectorDB:
     def __exit__(self, *exc):
         self.close()
 
-    def __del__(self):
-        self.close()
-
     # ------------------------------------------------------------------ #
-    def setCollection(self, name: str = "rafa"):
-        """Create (or open) the HNSW collection with explicit build params."""
+    def set_collection(self, name: str = "rafa", search_ef: int = 1024):
+        """Create (or open) the HNSW collection with explicit build params.
+
+        Parameters
+        ----------
+        name : str
+            Collection name.
+        search_ef : int
+            HNSW search-time beam width.  Should be >= 2 * k_fetch for
+            reliable recall.
+        """
         self._collection = self._client.get_or_create_collection(
             name=name,
             metadata={
                 "hnsw:space": "l2",
                 "hnsw:construction_ef": 200,
                 "hnsw:M": 16,
-                "hnsw:search_ef": 256,
+                "hnsw:search_ef": search_ef,
             },
         )
 
     # ------------------------------------------------------------------ #
-    def ingest(self, contexts: np.ndarray,
-               start_times: np.ndarray, batch_size: int = 2000):
-        """Z-score each row and add to the collection with index-based IDs.
+    def clear(self):
+        """Remove all documents from the current collection."""
+        if self._collection is not None:
+            data = self._collection.get(include=[])
+            if data["ids"]:
+                self._collection.delete(ids=data["ids"])
+
+    # ------------------------------------------------------------------ #
+    def ingest(self, Z: np.ndarray, batch_size: int = 2000):
+        """Add already-z-scored windows to the collection.
+
+        Row *i* gets ID ``str(i)`` (= its start-time index).
 
         Parameters
         ----------
-        contexts : (M, W) array
-            Raw window values.  Each row is z-scored independently.
-        start_times : (M,) int array
-            Integer start-timestep for each window.
+        Z : (M, W) float array
+            Already z-scored window vectors (per-row zero mean, unit var).
         batch_size : int
             Rows per Chroma ``add`` call.
         """
-        contexts = np.atleast_2d(np.asarray(contexts, dtype=float))
-        M = contexts.shape[0]
-        assert len(start_times) == M, f"start_times len {len(start_times)} != {M}"
-        # Per-row z-scoring (flat windows -> near-zero vectors)
-        mean = contexts.mean(axis=1, keepdims=True)
-        std = contexts.std(axis=1, keepdims=True) + 1e-6
-        z = (contexts - mean) / std
-        # IDs are just the integer start-time index
-        ids = [str(int(t)) for t in start_times]
-        metas = [None] * M
+        Z = np.atleast_2d(np.ascontiguousarray(Z, dtype=np.float64))
+        M = Z.shape[0]
+        z_list = Z.tolist()  # serialise once, reuse per batch
         for s in range(0, M, batch_size):
             e = min(s + batch_size, M)
             self._collection.add(
-                ids=ids[s:e],
-                embeddings=z[s:e].tolist(),
-                metadatas=metas[s:e],
+                ids=[str(i) for i in range(s, e)],
+                embeddings=z_list[s:e],
             )
-        return ids
 
     # ------------------------------------------------------------------ #
-    def query_batch(self, queries: np.ndarray, k_fetch: int,
+    def query_batch(self, Z: np.ndarray, k_fetch: int,
                     batch_size: int = 512):
-        """Return neighbour IDs and squared-L2 distances for each query row.
+        """Return neighbour int64 IDs and squared-L2 distances.
 
         Parameters
         ----------
-        queries : (M, W) array — z-scored identically to ingestion.
-        k_fetch : int — number of neighbours to retrieve.
-        batch_size : int — rows per Chroma query call.
+        Z : (M, W) float array
+            Already z-scored query vectors (same transform as ingest).
+        k_fetch : int
+            Number of neighbours to retrieve.
+        batch_size : int
+            Rows per Chroma query call.
 
         Returns
         -------
-        ids : (M, k_fetch) str array
-        dists : (M, k_fetch) float array — NaN where neighbour is missing.
+        ids   : (M, k_fetch) int64 array  (−1 = missing)
+        dists : (M, k_fetch) float array  (NaN = missing)
         """
-        queries = np.atleast_2d(np.asarray(queries, dtype=float))
-        M, W = queries.shape
-        # Re-apply z-scoring (same as at ingestion)
-        z = (queries - queries.mean(axis=1, keepdims=True)) / (
-            queries.std(axis=1, keepdims=True) + 1e-6
-        )
+        Z = np.atleast_2d(np.ascontiguousarray(Z, dtype=np.float64))
+        M = Z.shape[0]
         count = int(self._collection.count())
         k_fetch = max(1, min(k_fetch, count))
 
-        ids_arr = np.empty((M, k_fetch), dtype=object)
-        dists_arr = np.full((M, k_fetch), np.nan, dtype=float)
+        ids_arr = np.full((M, k_fetch), -1, dtype=np.int64)
+        dists_arr = np.full((M, k_fetch), np.nan, dtype=np.float64)
+        z_list = Z.tolist()
 
         for s in range(0, M, batch_size):
             e = min(s + batch_size, M)
             result = self._collection.query(
                 n_results=k_fetch,
-                query_embeddings=z[s:e].tolist(),
+                query_embeddings=z_list[s:e],
                 include=["distances"],
             )
-            B = e - s
-            for r in range(B):
+            for r in range(e - s):
+                row = s + r
                 n_ids = result["ids"][r]
                 n_dists = result["distances"][r]
                 n = len(n_ids)
-                ids_arr[s + r, :n] = n_ids
-                dists_arr[s + r, :n] = n_dists
+                if n > 0:
+                    ids_arr[row, :n] = np.asarray(n_ids, dtype=np.int64)
+                    dists_arr[row, :n] = n_dists
         return ids_arr, dists_arr
