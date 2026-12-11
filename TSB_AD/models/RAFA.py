@@ -79,72 +79,100 @@ class RAFA(BaseDetector):
     def _windows(x, W):
         """Sliding windows of length W at stride 1. Returns (M, W)."""
         n = len(x)
-        M = max(n - W + 1, 1)
         if n < W:
             raise ValueError(
                 f"Series length {n} < slidingWindow {W}; "
                 f"shrink W or pad the series."
             )
-        # Efficient via stride tricks
-        shape = (M, W)
-        strides = (x.strides[0], x.strides[0])
-        return np.lib.stride_tricks.as_strided(x, shape=shape, strides=strides).copy()
+        # sliding_window_view is the recommended API (numpy >= 1.20)
+        return np.lib.stride_tricks.sliding_window_view(x, W).copy()
 
     @staticmethod
     def _compute_tau(N, p, rate, tau_min, tau_max):
         """tau = clip(round(p * N * rate), tau_min, tau_max)."""
         return int(np.clip(round(p * N * rate), tau_min, tau_max))
 
-    def _score_windows(self, Xw):
+    def _score_windows(self, Xw, N=None):
         """Compute per-window sparsity scores.
+
+        Parameters
+        ----------
+        Xw : (M, W) float array
+            Window matrix to score.
+        N : int, optional
+            Total number of windows in the database.  Defaults to ``M``
+            (single-series case).  Pass explicitly when the DB spans
+            multiple series and ``M < N``.
 
         Returns
         -------
-        scores : (M,) float array — continuous [~0, ~1.5] scores.
-        d_tau : (M,) float array — RMS distance to tau-th genuine neighbour.
+        scores : (M,) float array — continuous [~0, ~2+] scores.
+        d_tau : (M,) float array — RMS distance to tau-th genuine neighbour
+                (inf when fewer than ``tau`` genuine neighbours exist).
         """
         M, W = Xw.shape
-        N = M  # single-series case: total DB = M windows
+        if N is None:
+            N = M
         tau = self._compute_tau(N, self.p, self.expected_anomaly_rate,
                                 self.tau_min, self.tau_max)
         k_fetch = tau + 2 * W + self.margin
 
+        # Z-score each window (per-row zero mean, unit std) so that
+        # L2 distance is a meaningful similarity in unit-sphere space.
+        mean = Xw.mean(axis=1, keepdims=True)
+        std = Xw.std(axis=1, keepdims=True)
+        std = np.where(std < 1e-12, 1.0, std)
+        Xz = (Xw - mean) / std
+
         # Ingest all windows (row index = ID)
-        self._db.ingest(Xw)
+        self._db.ingest(Xz)
 
         # Query k_fetch neighbours for each window
-        nb_ids, nb_dists = self._db.query_batch(Xw, k_fetch=k_fetch)
+        nb_ids, nb_dists = self._db.query_batch(Xz, k_fetch=k_fetch)
+
+        # Guard: not enough windows in the DB to find tau genuine neighbours
+        if nb_ids.shape[1] < tau:
+            d_tau = np.full(M, np.inf)
+            scores = np.full(M, 2.0, dtype=float)
+            self._calib_lo, self._calib_hi, self._calib_r = 0.0, 1.0, 1.0
+            self._tau = tau
+            return scores, d_tau
 
         # --- Vectorised trivial-match filtering & d_tau ---
-        # nb_ids: (M, k_fetch) int64; nb_dists: (M, k_fetch) float
+        # nb_ids:   (M, k) int64   (−1  = missing, auto-excluded below)
+        # nb_dists: (M, k) float   (NaN = missing; NaN >= 0 → False)
         my_t = np.arange(M)[:, None]                     # (M, 1)
-        dt = np.abs(nb_ids - my_t)                       # (M, k_fetch)
-        valid = (nb_dists >= 0) & ~np.isnan(nb_dists) & (dt >= W)
+        dt = np.abs(nb_ids - my_t)                       # (M, k)
+        valid = (nb_dists >= 0) & (dt >= W)
 
         # Replace invalid entries with +inf; keep original (ascending) order
         masked = np.where(valid, nb_dists, np.inf)
 
-        # tau-th smallest (1-indexed) = partition at position tau-1
-        d_tau_sq = np.partition(masked, tau - 1, axis=1)[:, tau - 1]
-        d_tau = np.sqrt(d_tau_sq / max(W, 1))
+        # d2 = squared-L2 distance to the tau-th genuine neighbour (Chroma)
+        d2 = np.partition(masked, tau - 1, axis=1)[:, tau - 1]
+        d_tau = np.sqrt(d2 / max(W, 1))                  # RMS = sqrt(d2 / W)
 
-        # Calibration (unsupervised, on finite d_tau values)
-        finite = d_tau[np.isfinite(d_tau)]
+        # --- Calibration (unsupervised, on finite d_tau values) ---
+        finite_mask = np.isfinite(d_tau)
+        finite = d_tau[finite_mask]
+
         if len(finite) < 2:
-            # Degenerate case: all windows inf — score all as 1.0
-            scores = np.ones(M)
+            scores = np.full(M, 2.0, dtype=float)
+            self._calib_lo, self._calib_hi, self._calib_r = 0.0, 1.0, 1.0
+            self._tau = tau
             return scores, d_tau
 
         lo = float(np.percentile(finite, self.lo_q))
         hi = float(np.percentile(finite, self.hi_q))
         r = lo + self.p * (hi - lo)
 
-        # Continuous score
         eps = 1e-12
         denom = max(hi - lo, eps)
-        finite_mask = np.isfinite(d_tau)
-        scores = np.full(M, 1.5 * np.max(finite / denom), dtype=float)
-        scores[finite_mask] = (d_tau[finite_mask] - lo) / denom
+        finite_scores = (d_tau[finite_mask] - lo) / denom
+        fill = float(np.max(finite_scores)) + 1.0        # above all finite scores
+
+        scores = np.full(M, fill, dtype=float)
+        scores[finite_mask] = finite_scores
 
         self._calib_lo = lo
         self._calib_hi = hi

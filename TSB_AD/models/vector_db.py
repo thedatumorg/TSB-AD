@@ -3,7 +3,7 @@
 Provides index-based ID ingestion and batched kNN queries returning only
 neighbour IDs and squared L2 distances.  Distances are squared L2 as
 returned by Chroma's ``hnsw:space="l2"`` — convert at the call site:
-``rms = sqrt(max(d, 0))``.
+``rms = sqrt(max(d2, 0) / W)``.
 
 The caller is responsible for z-scoring rows before calling ``ingest``
 and ``query_batch`` so that both sides see the same geometry.
@@ -40,6 +40,7 @@ class VectorDB:
             self._client.clear_system_cache()
         except Exception:
             pass
+        self._collection = None
 
     def __enter__(self):
         return self
@@ -117,7 +118,7 @@ class VectorDB:
         Returns
         -------
         ids   : (M, k_fetch) int64 array  (−1 = missing)
-        dists : (M, k_fetch) float array  (NaN = missing)
+        dists : (M, k_fetch) float array  (squared L2; NaN = missing)
         """
         Z = np.atleast_2d(np.ascontiguousarray(Z, dtype=np.float64))
         M = Z.shape[0]
@@ -139,8 +140,9 @@ class VectorDB:
                 row = s + r
                 n_ids = result["ids"][r]
                 n_dists = result["distances"][r]
-                n = len(n_ids)
+                n = len(n_ids) if n_ids is not None else 0
                 if n > 0:
-                    ids_arr[row, :n] = np.asarray(n_ids, dtype=np.int64)
-                    dists_arr[row, :n] = n_dists
+                    # Chroma returns IDs as strings; convert explicitly to int64
+                    ids_arr[row, :n] = np.array([int(x) for x in n_ids], dtype=np.int64)
+                    dists_arr[row, :n] = np.asarray(n_dists, dtype=np.float64)
         return ids_arr, dists_arr
