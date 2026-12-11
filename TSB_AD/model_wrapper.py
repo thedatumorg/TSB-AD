@@ -220,11 +220,9 @@ def run_KNN(data, slidingWindow=1, n_neighbors=10, method='largest', n_jobs=1):
     return score.ravel()
 
 def run_RAFA_ZS(data, slidingWindow=100, k_query=100,
-                standard_deviation_anomaly_factor=2.0, expected_anomaly_rate=0.05,
-                n_jobs=1, contamination=0.1):
+                expected_anomaly_rate=0.05, n_jobs=1, contamination=0.1):
     from .models.RAFA import RAFA
     clf = RAFA(slidingWindow=slidingWindow, k_query=k_query,
-               standard_deviation_anomaly_factor=standard_deviation_anomaly_factor,
                expected_anomaly_rate=expected_anomaly_rate,
                n_jobs=n_jobs,
                contamination=contamination)

@@ -3,7 +3,9 @@
 All sliding windows of a series are ingested into one temporary Chroma
 HNSW collection (cleaned up afterwards).  Every window then retrieves its
 ``k`` nearest neighbours (excluding itself) and counts how many of them are
-*far* (RMS distance > ``standard_deviation_anomaly_factor`` x the series NN RMS std).  That far-neighbour count ``c``
+*far* (RMS distance > ``T``, where ``T`` is the ``(1 - expected_anomaly_rate)``
+percentile of the per-window nearest-neighbour RMS distances, e.g. rate 10% ->
+the 90th percentile of the distances).  That far-neighbour count ``c``
 is mapped to a [0, 1] anomaly score with a logistic curve anchored at:
 
     c = 0              -> 0    (all k neighbours close  => normal)
@@ -35,24 +37,20 @@ class RAFA(BaseDetector):
     k_query : int
         Number of self nearest neighbours retrieved per window.
     expected_anomaly_rate : float
-        Expected fraction of anomalous windows (e.g. 0.05 = 5% of k);
-        the sigmoid anchor C is ``expected_anomaly_rate * k``.
-    standard_deviation_anomaly_factor : float
-        Multiplier on the series' NN RMS distance standard deviation;
-        a neighbour is "far" when its RMS distance exceeds
-        ``standard_deviation_anomaly_factor * std(nn_rms)`` (per-series
-        calibration).
+        Expected fraction of anomalous windows (e.g. 0.05 = 5%).  Used twice:
+        the far-neighbour threshold ``T`` is the ``(1 - expected_anomaly_rate)``
+        percentile of the per-window nearest-neighbour RMS distances (so ~
+        ``expected_anomaly_rate`` of the windows sit beyond it), and the
+        sigmoid anchor C is ``expected_anomaly_rate * k``.
     n_jobs : int
         Accepted for API compatibility (unused; Chroma handles parallelism).
     """
 
     def __init__(self, slidingWindow=100, k_query=100,
-                 standard_deviation_anomaly_factor=2.0, expected_anomaly_rate=0.05,
-                 n_jobs=1, contamination=0.1):
+                 expected_anomaly_rate=0.05, n_jobs=1, contamination=0.1):
         super().__init__(contamination=contamination)
         self.slidingWindow = int(slidingWindow)
         self.k_query = int(k_query)
-        self.standard_deviation_anomaly_factor = float(standard_deviation_anomaly_factor)
         self.expected_anomaly_rate = float(expected_anomaly_rate)
         self.n_jobs = int(n_jobs)
         self._db_dir = None
@@ -88,8 +86,9 @@ class RAFA(BaseDetector):
         # Normalise raw L2 to per-dimension RMS so distances are scale-free
         # (identical windows -> 0, orthogonal z-scored windows -> ~sqrt(2)).
         rms = dists / np.sqrt(max(W, 1))
-        # Per-series calibration: "far" = beyond factor x std of NN distances
-        T = self.standard_deviation_anomaly_factor * float(np.std(rms[:, 0]))
+        # Per-series calibration: "far" = beyond the percentile of NN
+        # distances matching the expected anomaly rate (rate 10% -> 90th pct)
+        T = float(np.percentile(rms[:, 0], 100.0 * (1.0 - self.expected_anomaly_rate)))
         far = (rms > T).sum(axis=1)
         return self._sigmoid(far, k, self.expected_anomaly_rate), far, k
 
