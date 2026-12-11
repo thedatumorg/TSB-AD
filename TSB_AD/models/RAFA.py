@@ -53,24 +53,17 @@ class RAFA(BaseDetector):
 
     def _score_windows(self, Xw):
         M = Xw.shape[0]
-        ids = self._db.ingestTimeseriesBatch(Xw)
+        self._db.ingestTimeseriesBatch(Xw)
+        neigh, dists = self._db.queryTimeseriesBatch(
+            Xw, k=self.n_neighbors, exclude_row=list(range(M)))
         limit = self.max_distance * Xw.shape[1]
-        scores = np.zeros(M)
-        for i in range(M):
-            q = self._db.queryTimeseries(
-                Xw[i], k=self.n_neighbors, exclude_ids=[ids[i]])
-            neigh = np.asarray(q["retrieved"])
-            dists = np.asarray(q["scores"])
-            mask = dists < limit
-            if mask.any():
-                ref = neigh[mask].mean(axis=0)
-            else:  # all neighbours too far — use all of them
-                ref = neigh.mean(axis=0)
-            # score in the same per-row z-scored space the neighbours live in
-            q = Xw[i]
-            qz = (q - q.mean()) / (q.std() + 1e-6)
-            scores[i] = np.abs(qz - ref).sum()
-        return scores
+        mask = dists < limit
+        # per-row neighbour mean over relevant neighbours (fallback: all)
+        nnz = mask.sum(axis=1)
+        ref = (neigh * mask[:, :, None]).sum(axis=1) / np.where(
+            mask.any(axis=1), nnz, neigh.shape[1])[:, None]
+        qz = (Xw - Xw.mean(axis=1, keepdims=True)) / (Xw.std(axis=1, keepdims=True) + 1e-6)
+        return np.abs(qz - ref).sum(axis=1)
 
     # ------------------------------------------------------------------ #
     def fit(self, X, y=None):
@@ -84,14 +77,14 @@ class RAFA(BaseDetector):
         wscores = self._score_windows(Xw)
 
         # pad per-window scores back to per-timestep resolution (mean overlap)
-        score = np.zeros(len(X))
-        count = np.zeros(len(X))
-        for s in range(len(wscores)):
-            e = min(s + W, len(X))
-            score[s:e] += wscores[s]
-            count[s:e] += 1
-        with np.errstate(invalid="ignore", divide="ignore"):
-            score = np.where(count > 0, score / np.maximum(count, 1), 0.0)
+        M = len(wscores)
+        csum = np.concatenate([[0.0], np.cumsum(wscores)])
+        t = np.arange(len(X))
+        hi = np.minimum(t, M - 1)
+        lo = np.clip(t - W + 1, 0, M - 1)
+        raw = csum[hi + 1] - csum[lo]
+        count = (hi - lo + 1).astype(float)
+        score = np.where(count > 0, raw / np.maximum(count, 1), 0.0)
         self.decision_scores_ = score
         return self._set_n_classes(y)._process_decision_scores()
 

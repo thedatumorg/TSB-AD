@@ -90,6 +90,45 @@ class VectorDB:
             )
         return ids
 
+    def queryTimeseriesBatch(self, queries, k=1, exclude_row=None, batch_size=512):
+        """Batched kNN: query ``k`` nearest windows for each row of ``queries`` (M x W).
+
+        Rows are z-scored the same way as at ingestion.  ``exclude_row[i]``
+        (optional list of row indices) removes the query's own row from its
+        neighbour set (over-fetch k+1, filter client-side).  Returns
+        ``(neigh (M x k x W), dists (M x k))``.
+        """
+        queries = np.atleast_2d(np.asarray(queries, dtype=float))
+        M, W = queries.shape
+        queries = (queries - queries.mean(axis=1, keepdims=True)) / (
+            queries.std(axis=1, keepdims=True) + 1e-6
+        )
+        count = int(self.__collection.count())
+        exclude = exclude_row is not None and len(exclude_row) > 0
+        k = max(1, min(int(k), count))
+        k_fetch = k + 1 if exclude else k
+        neigh = np.zeros((M, k, W))
+        dists = np.zeros((M, k))
+        for s in range(0, M, batch_size):
+            e = min(s + batch_size, M)
+            q = self.__collection.query(
+                n_results=k_fetch,
+                query_embeddings=queries[s:e].tolist(),
+                include=["embeddings", "distances"],
+            )
+            nb = np.asarray(q["embeddings"], dtype=float)   # (B, k_fetch, W)
+            db = np.asarray(q["distances"], dtype=float)    # (B, k_fetch)
+            ids = [list(r) for r in q["ids"]]
+            for r in range(nb.shape[0]):
+                if exclude:
+                    self_id = ids[r][0]  # own (unique) id is always a top hit
+                    keep = [j for j in range(nb.shape[1]) if ids[r][j] != self_id][:k]
+                else:
+                    keep = list(range(nb.shape[1]))[:k]
+                neigh[s + r, : len(keep)] = nb[r, keep]
+                dists[s + r, : len(keep)] = db[r, keep]
+        return neigh, dists
+
     def queryTimeseries(self, query, k=1, exclude_ids=None):
         """Query ``k`` nearest windows (L2) and return vectors, scores, metadata.
 
