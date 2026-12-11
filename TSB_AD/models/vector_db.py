@@ -1,6 +1,6 @@
 """Chroma-backed vector database for z-scored time-series windows.
 
-Provides deterministic-ID ingestion and batched kNN queries returning only
+Provides index-based ID ingestion and batched kNN queries returning only
 neighbour IDs and distances (no embeddings).  Distances are squared L2 as
 returned by Chroma's ``hnsw:space="l2"`` — convert at the call site:
 ``rms = sqrt(max(d, 0) / W)``.
@@ -62,14 +62,12 @@ class VectorDB:
         )
 
     # ------------------------------------------------------------------ #
-    def ingest(self, series_id: str, contexts: np.ndarray,
+    def ingest(self, contexts: np.ndarray,
                start_times: np.ndarray, batch_size: int = 2000):
-        """Z-score each row and add to the collection with deterministic IDs.
+        """Z-score each row and add to the collection with index-based IDs.
 
         Parameters
         ----------
-        series_id : str
-            Unique identifier for this series (e.g. filename stem).
         contexts : (M, W) array
             Raw window values.  Each row is z-scored independently.
         start_times : (M,) int array
@@ -84,8 +82,8 @@ class VectorDB:
         mean = contexts.mean(axis=1, keepdims=True)
         std = contexts.std(axis=1, keepdims=True) + 1e-6
         z = (contexts - mean) / std
-        # Deterministic IDs: "sid:t"
-        ids = [f"{series_id}:{int(t)}" for t in start_times]
+        # IDs are just the integer start-time index
+        ids = [str(int(t)) for t in start_times]
         metas = [None] * M
         for s in range(0, M, batch_size):
             e = min(s + batch_size, M)

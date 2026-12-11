@@ -7,8 +7,8 @@ assumption about anomaly cluster size.
 
 Key ideas:
 - All windows are z-scored per-window and indexed at stride 1.
-- Deterministic IDs ``(sid, t)`` enable trivial-match filtering:
-  same-series neighbours within ``|dt| < W`` are discarded.
+- Window index IDs enable trivial-match filtering:
+  neighbours within ``|dt| < W`` are discarded (same-series overlap).
 - Score: ``d_tau`` = RMS distance to the tau-th genuine neighbour.
   Calibration (P5, P95 of d_tau) gives a continuous [0, ~1+] scale.
 - Binary decision ``d_tau > r`` is equivalent to ``score_w > p``.
@@ -88,7 +88,7 @@ class RAFA(BaseDetector):
         """tau = clip(round(p * N * rate), tau_min, tau_max)."""
         return int(np.clip(round(p * N * rate), tau_min, tau_max))
 
-    def _score_windows(self, Xw, series_id="s"):
+    def _score_windows(self, Xw):
         """Compute per-window sparsity scores.
 
         Returns
@@ -102,9 +102,9 @@ class RAFA(BaseDetector):
                                 self.tau_min, self.tau_max)
         k_fetch = tau + 2 * W + self.margin
 
-        # Ingest all windows with deterministic IDs
+        # Ingest all windows with index-based IDs
         start_times = np.arange(M)
-        self._db.ingest(series_id, Xw, start_times)
+        self._db.ingest(Xw, start_times)
 
         # Query k_fetch neighbours for each window
         nb_ids, nb_dists = self._db.query_batch(Xw, k_fetch=k_fetch)
@@ -113,22 +113,19 @@ class RAFA(BaseDetector):
         d_tau = np.full(M, np.inf, dtype=float)
         for i in range(M):
             my_t = start_times[i]
-            # Parse neighbour IDs: "sid:t"
             valid_dists = []
             for j in range(nb_ids.shape[1]):
                 nb_id = nb_ids[i, j]
                 dist_sq = nb_dists[i, j]
                 if np.isnan(dist_sq) or dist_sq < 0:
                     continue
-                # Parse (sid, t)
+                # Parse neighbour index
                 try:
-                    parts = str(nb_id).rsplit(":", 1)
-                    nb_sid = parts[0]
-                    nb_t = int(parts[1])
-                except (ValueError, IndexError):
+                    nb_t = int(nb_id)
+                except (ValueError, TypeError):
                     continue
-                # Trivial match: same series AND |dt| < W
-                if nb_sid == series_id and abs(nb_t - my_t) < W:
+                # Trivial match: |dt| < W (single-series, always same series)
+                if abs(nb_t - my_t) < W:
                     continue
                 valid_dists.append(dist_sq)
             if len(valid_dists) < tau:
@@ -186,7 +183,7 @@ class RAFA(BaseDetector):
         self._db.setCollection("rafa_v2")
 
         # Score windows
-        wscores, d_tau = self._score_windows(Xw, series_id="s")
+        wscores, d_tau = self._score_windows(Xw)
 
         # Back to per-timestep via cumsum overlap-averaging
         csum = np.concatenate([[0.0], np.cumsum(wscores)])
