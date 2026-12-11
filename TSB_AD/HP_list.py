@@ -346,5 +346,5 @@ Optimal_Uni_algo_HP_dict = {
     'SHADE': {'base_url': 'https://shade.avara-ai.com', 'split': 'eval', 'prefix_precision_guard': True, 'prefix_precision_guard_min_length': 50000, 'prefix_precision_guard_anchors': 1},
     'AxonAD': {'win_size': 100, 'd_model': 128, 'num_heads': 8, 'lr': 0.0005, 'kl_tail_k': 10, 'forecast_steps': 1},
     'VERITY_AD': {},
-    'RAFA_ZS': {'slidingWindow': 100, 'k_query': 100, 'max_anomalies_cluster': 5, 'anomaly_distance': 0.5, 'n_jobs': 1},
+    'RAFA_ZS': {'slidingWindow': 100, 'k_query': 100, 'standard_deviation_anomaly_factor': 2.0, 'expected_anomaly_rate': 0.05, 'n_jobs': 1},
 }
