@@ -49,6 +49,36 @@
   MSL 0.288, Stock 0.433 — see `eval/metrics/uni/RAFA_ZS_vs_MOMENT_preview.md` / `_full.md`.
 - **Outcome:** gap too large (Δ ~ +0.21 VUS-PR in favor of MOMENT) → RAFA rewrite (below).
 
+- **Diagnosis (Dec 12):** probe AUC-ROC 0.28/0.38 — signal *inverted* on most series
+  (anomalous windows closer to the UCR reference). Cross-domain "normal" retrieval
+  is the wrong signal. Killed.
+
+## Exp 4 — RAFA_ZS self-reference (reference = the series' own windows)
+
+- **Insight:** the original sklearn RAFA (the one that scored VUS-PR 0.2546 on TSB-AD)
+  is *self-kNN*: it scores each window against its k nearest windows **within the same
+  series** (excluding itself). The Chroma port had changed the semantics to a cross-domain
+  UCR corpus — that is why it underperformed.
+- **Settings:** `RAFA_ZS` + `self_reference: True, n_neighbors: 5` (`TSB_AD/HP_list.py`);
+  `RAFA(self_reference=...)` + `exclude_ids` on the vector DB; score = distance to k
+  nearest self-windows, self-excluded, `max_distance=1.0` sigmoid.
+- **Head-to-head (3 probes, vs original sklearn RAFA):**
+  | series | orig-kNN AUC-ROC/VUS-PR | self-ref AUC-ROC/VUS-PR |
+  |---|---|---|
+  | 001 | 0.258 / 0.078 | **0.873 / 0.510** |
+  | 005 | 0.378 / 0.121 | 0.406 / 0.176 |
+  | 008 | 0.820 / 0.736 | **0.886 / 0.823** |
+- **10-probe vs MOMENT (fresh NAB 018–028, `eval/metrics/uni/RAFA_ZS.csv`):**
+  | metric | RAFA self-ref | MOMENT (ZS) | RAFA wins |
+  |---|---|---|---|
+  | AUC-PR | 0.2485 | 0.3002 | 3/10 |
+  | AUC-ROC | **0.5937** | 0.6219 | 5/10 |
+  | VUS-PR | 0.2557 | 0.3107 | 2/10 |
+  | Standard-F1 | 0.3677 | 0.3400 | 4/10 |
+  - Signal no longer inverted (AUC-ROC 0.59 vs 0.33 in Exp 3). Competitive but a
+    step below MOMENT; wins big on 019/023/028, loses on 022/026.
+- **Full benchmark:** 🔄 RUNNING (PID 904277, Dec 12, log `/tmp/rafa_selfref_full.log`).
+
 ## RAFA rewrite (code changes, not an experiment) — Dec 9–10
 
 - `get_random_sample_ucr` → **infinite generator**: random file + random window per
@@ -66,13 +96,27 @@
 - Dead code removed (`_fit_cluster_score` ref, uuid, `_shared_main_db`, ...).
 - Commits on `moment-exp`: …→ `36778220` → `caadede8`.
 
-## Exp 3 — RAFA_ZS full benchmark (rewritten generator + per-window dedup) — 🔄 RUNNING
+## Exp 3 — RAFA_ZS full benchmark (cross-domain UCR reference) — ❌ ABANDONED
+
 
 - **Started:** Dec 10 11:17, log `/tmp/rafa_run.log`, `nohup Run_Detector_U.py --AD_Name RAFA_ZS --save True`.
 - **Settings:** `RAFA_ZS` HPs (as above), fresh main DB `eval/db/RAFA_UCR_main`
   (1,000,000-window cap), full TSB-AD-U eval.
 - **Status (last check):** ingest **386,275 / 1,000,000** (39%, 579k windows checked).
 - **Results:** pending.
+
+## Cleanup — Dec 11: final branch state
+
+- RAFA is now **self-reference only** (no UCR/cross-domain corpus, no aux DB,
+  no cluster score). 600-line RAFA.py → ~108 lines; `run_RAFA` (semi-supervised)
+  and its HP entries removed; `RAFA` dropped from `Semisupervise_AD_Pool`.
+- Stale experiment artifacts deleted: probe file lists (`RAFA_*.csv`,
+  `NEK_only.csv`), `RAFA_UCR_ZS.csv`, `uni_nek2/`, `uni_fast/`,
+  `probe10_compare.py`, RAFA score `.npy` dirs, stale metrics CSVs.
+- Killed the in-flight full benchmark (was running pre-cleanup code, 43/350).
+- Kept: MOMENT_ZS baseline (metrics + scores), this log.
+- Next: rerun `Run_Detector_U.py --AD_Name RAFA_ZS --save True` fresh on the
+  cleaned code.
 
 ---
 

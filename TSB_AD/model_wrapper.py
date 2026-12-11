@@ -9,7 +9,7 @@ from .utils.slidingWindows import find_length_rank
 Unsupervise_AD_Pool = ['FFT', 'SR', 'NORMA', 'Series2Graph', 'Sub_IForest', 'IForest', 'LOF', 'Sub_LOF', 'POLY', 'MatrixProfile', 'Sub_PCA', 'PCA', 'HBOS',
                         'Sub_HBOS', 'KNN', 'Sub_KNN','KMeansAD', 'KMeansAD_U', 'KShapeAD', 'COPOD', 'CBLOF', 'COF', 'EIF', 'RobustPCA', 'MMPAD', 'Lag_Llama', 'TimesFM', 'Chronos', 'MOMENT_ZS', 'TSPulse_ZS', 'Time_RCD', 'HSF_U', 'HSF_Causal', 'RAFA_ZS']
 Semisupervise_AD_Pool = ['Left_STAMPi', 'SAND', 'MCD', 'Sub_MCD', 'OCSVM', 'Sub_OCSVM', 'AutoEncoder', 'CNN', 'LSTMAD', 'TranAD', 'USAD', 'OmniAnomaly', 'PatchTST',
-                        'AnomalyTransformer', 'TimesNet', 'FITS', 'Donut', 'OFA', 'MOMENT_FT', 'M2N2', 'TSPulse_FT', 'xLSTMAD', 'CHARM', 'StreamVAE', 'HSF', 'PaAno_PAI', 'SHADE', 'TimeRCD_MAFT', 'AxonAD', 'VERITY_AD', 'Syntropic', 'RAFA']
+                        'AnomalyTransformer', 'TimesNet', 'FITS', 'Donut', 'OFA', 'MOMENT_FT', 'M2N2', 'TSPulse_FT', 'xLSTMAD', 'CHARM', 'StreamVAE', 'HSF', 'PaAno_PAI', 'SHADE', 'TimeRCD_MAFT', 'AxonAD', 'VERITY_AD', 'Syntropic']
 
 def run_Unsupervise_AD(model_name, data, **kwargs):
     try:
@@ -219,39 +219,17 @@ def run_KNN(data, slidingWindow=1, n_neighbors=10, method='largest', n_jobs=1):
     score = clf.decision_scores_
     return score.ravel()
 
-def run_RAFA(data_train, data_test, slidingWindow=100, n_neighbors=1, max_distance=1.0, n_jobs=1,
-             use_distance_score=True, use_anomaly_score=True, use_aux_score=False):
+def run_RAFA_ZS(data, slidingWindow=100, n_neighbors=5, max_distance=1.0, n_jobs=1,
+                contamination=0.1):
     from .models.RAFA import RAFA
-    raise NotImplementedError(
-        "Supervised run_RAFA is no longer supported: RAFA now ingests only normal "
-        "windows at construction (see run_RAFA_ZS).")
-
-def run_RAFA_ZS(data, slidingWindow=100, n_neighbors=1, max_distance=1.0, n_jobs=1,
-                ingest_dir=None, ingest_db=None,
-                use_distance_score=True, use_anomaly_score=True, use_aux_score=False,
-                coverage_radius=0.01, force_rebuild=False,
-                window_target=None, window_sizes=None,
-                max_iterations_per_loop=100000):
-    from .models.RAFA import RAFA
-    if ingest_dir is None:
-        repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        ingest_dir = os.path.join(repo_root, "Datasets", "TSB-AD-U")
-    # UCR corpus is ingested at construction (persistent, built once) — fit() is
-    # never called in zero-shot. Only inference (decision_function) is run.
     clf = RAFA(slidingWindow=slidingWindow, n_neighbors=n_neighbors,
                max_distance=max_distance, n_jobs=n_jobs,
-               ingest_dir=ingest_dir, ingest_db=ingest_db,
-               use_distance_score=use_distance_score,
-               use_anomaly_score=use_anomaly_score,
-               use_aux_score=use_aux_score,
-               coverage_radius=coverage_radius,
-               force_rebuild=force_rebuild,
-               window_target=window_target,
-               window_sizes=window_sizes,
-               max_iterations_per_loop=max_iterations_per_loop)
-    score = clf.decision_function(data)  # inference only
-    clf.close()                          # keeps persistent UCR main DB; drops aux
-    return score.ravel()
+               contamination=contamination)
+    try:
+        clf.fit(data)
+        return clf.decision_scores_.ravel()
+    finally:
+        clf.close()
 
 def run_KMeansAD(data, n_clusters=20, window_size=20, n_jobs=1):
     from .models.KMeansAD import KMeansAD

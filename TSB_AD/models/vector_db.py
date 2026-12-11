@@ -63,74 +63,73 @@ class VectorDB:
         except Exception:
             pass  # not found (any chroma exception variant) -> no-op
 
-    def ingestTimeseries(self, context, metadata):
-        """Z-score ``context`` and add it to the collection. Returns the new id."""
-        return self.ingestTimeseriesBatch(np.atleast_2d(context), [metadata])
-
-    def ingestTimeseriesBatch(self, contexts, metadatas, batch_size=2000):
+    def ingestTimeseriesBatch(self, contexts, metadatas=None, batch_size=2000):
         """Z-score each row of ``contexts`` (M x W) and add them to the collection.
 
         Windows are appended in chunks of ``batch_size`` via a single Chroma
         ``add`` call per chunk — dramatically faster than one ``add`` per
-        window (Chroma does per-call commit overhead).  ``metadatas`` must
-        have exactly M entries.  Returns the list of new ids (same order).
+        window (Chroma does per-call commit overhead).  ``metadatas`` is
+        optional (Chroma requires a dict/None per row); it defaults to None.
+        Returns the list of new ids (same order).
         """
         contexts = np.atleast_2d(np.asarray(contexts, dtype=float))
         M = contexts.shape[0]
-        if len(metadatas) != M:
+        if metadatas is not None and len(metadatas) != M:
             raise ValueError(f"metadatas length {len(metadatas)} != {M} windows")
         contexts = (contexts - contexts.mean(axis=1, keepdims=True)) / (
             contexts.std(axis=1, keepdims=True) + 1e-6
         )
         ids = [str(uuid.uuid4()) for _ in range(M)]
+        metas = [None] * M if metadatas is None else list(metadatas)
         for s in range(0, M, batch_size):
             e = min(s + batch_size, M)
             self.__collection.add(
                 ids=ids[s:e],
                 embeddings=contexts[s:e].tolist(),
-                metadatas=list(metadatas[s:e]),
+                metadatas=metas[s:e],
             )
         return ids
 
-    def deleteRandomEntry(self, count=1):
-        """Delete ``count`` random samples from the collection."""
-        ids = self.__collection.get(include=[])["ids"]
-        if len(ids) == 0:
-            return
-        count = min(count, len(ids))
-        idsToDelete = np.random.choice(ids, count, replace=False).tolist()
-        self.__collection.delete(ids=idsToDelete)
-
-    def queryTimeseries(self, query, k=1):
+    def queryTimeseries(self, query, k=1, exclude_ids=None):
         """Query ``k`` nearest windows (L2) and return vectors, scores, metadata.
 
         ``k`` is clamped to the collection size (``count - 1``, min 1): asking
         HNSW for as many / more results than it stores raises
         ``"Cannot return the results in a contiguous 2D array. Probably ef or
-        M is too small"`` — which breaks small collections (few training
-        windows) and the auxiliar self-updating DB (1-2 entries).
+        M is too small"`` — which breaks small collections (few windows).
         """
         query = np.asarray(query, dtype=float).ravel()
         query = (query - query.mean()) / (query.std() + 1e-6)
         count = int(self.__collection.count())
-        if count <= 0:
-            raise ValueError("queryTimeseries: collection is empty (0 vectors)")
-        k = max(1, min(int(k), count - 1 if count > 1 else 1))
+        exclude = list(exclude_ids) if exclude_ids else []
+        if count - len(exclude) <= 0:
+            raise ValueError("queryTimeseries: no vectors left after exclusion")
+        k = max(1, min(int(k), count - len(exclude)))
+        # chromadb has no native exclude_ids: over-fetch (capped) then filter.
+        k_fetch = k if not exclude else min(count, k + max(len(exclude), 32))
         queried = self.__collection.query(
-            n_results=k,
+            n_results=k_fetch,
             query_embeddings=[query.tolist()],
             include=["embeddings", "metadatas", "distances"],
         )
-        embeddings = queried["embeddings"][0]
-        metadatas = queried["metadatas"][0]
-        distances = queried["distances"][0]
+        ids = list(queried["ids"][0])
+        emb = queried["embeddings"][0]
+        metas = queried["metadatas"][0]
+        dists = queried["distances"][0]
+        if exclude:
+            exset = set(exclude)
+            keep = [i for i in range(len(ids)) if ids[i] not in exset][:k]
+            ids = [ids[i] for i in keep]
+            emb = [emb[i] for i in keep]
+            metas = [metas[i] for i in keep]
+            dists = [dists[i] for i in keep]
         if self.__collection.metadata.get("hnsw:space") == "cosine":
-            scores = [1 - d for d in distances]
+            scores = [1 - d for d in dists]
         else:
-            scores = list(distances)
+            scores = list(dists)
         return {
-            "retrieved": np.array(embeddings),
-            "scores": scores,
-            "metadata": metadatas,
-            "ids": queried["ids"][0],
+            "retrieved": np.asarray(emb, dtype=float),
+            "scores": [float(s) for s in scores],
+            "metadata": metas,
+            "ids": np.asarray(ids, dtype=object).ravel(),
         }
