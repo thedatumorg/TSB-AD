@@ -14,18 +14,24 @@ Calibration (fit time)
 Scoring
 -------
 For every window, fetch its ``n_neighbors`` nearest genuine neighbours
-(same-series overlap ``|dt| < W`` excluded) and set
+(same-series overlap ``|dt| < W`` excluded) and compute the *within-radius
+proportion*
 
     density = (# neighbours within radius) / n_neighbors        in [0, 1]
-    score   = 1 - density
 
-    density 0  ->  all neighbours outside the radius  ->  anomaly
-    density 1  ->  dense lookalikes inside the radius ->  normal
+At fit time the "normal sparsity" level ``p0`` is the mean of that
+proportion over up to ``calib_samples`` (<= 1000) calibration windows.
+The anomaly score is then normalised against ``p0``:
 
-``decision_scores_`` uses the higher-is-more-anomalous convention
-(expected by the benchmark metrics), so ``score = 1 - density``.
-The binary cut is ``score > 1 - p`` (equivalently ``density < p``),
-replacing the default contamination-percentile threshold.
+    score = clip(1 - density / p0, 0, 1)
+
+    density == 0   ->  no neighbours inside the radius   ->  anomaly (1)
+    density == p0  ->  as sparse/dense as a normal window ->  normal (0)
+    in between     ->  linear in between
+
+Denser-than-mean windows (density > p0) clamp to 0 (normal).
+``decision_scores_`` uses the higher-is-more-anomalous convention expected
+by the benchmark metrics.
 
 Notes
 -----
@@ -85,6 +91,7 @@ class RAFA(BaseDetector):
         self._db_dir = None
         self._db = None
         self._calib = None
+        self.p0 = None  # normal sparsity level (mean within-radius proportion)
         self.decision_scores_ = None
 
     # ------------------------------------------------------------------ #
@@ -94,6 +101,16 @@ class RAFA(BaseDetector):
         Returns (M, W). Raises ValueError if X is shorter than W.
         """
         X = np.asarray(X, dtype=np.float64).reshape(-1)
+        # Sanitize non-finite values (NAB series can contain NaN/inf):
+        # linearly interpolate interior gaps, edge-fill the rest.
+        if not np.all(np.isfinite(X)):
+            X = np.where(np.isfinite(X), X, np.nan)
+            idx_all = np.arange(X.size)
+            good = np.isfinite(X)
+            if good.any():
+                X[~good] = np.interp(idx_all[~good], idx_all[good], X[good])
+            else:
+                X = np.zeros_like(X)
         n = X.shape[0]
         W = self.slidingWindow
         if n < W:
@@ -173,8 +190,9 @@ class RAFA(BaseDetector):
         return radius, p
 
     # ------------------------------------------------------------------ #
-    def _score_windows(self, Z, radius):
-        """Per-window anomaly score in [0, 1]: 1 - (k_in_radius / k).
+    def _density_windows(self, Z, radius):
+        """Per-window within-radius proportion (density) in [0, 1]:
+        density[i] = (# genuine neighbours within radius) / n_neighbors.
 
         For each window, fetch k + 2W + margin neighbours (HNSW recall
         headroom to survive filtering), drop the row itself and same-series
@@ -186,7 +204,7 @@ class RAFA(BaseDetector):
         k_fetch = max(k, min(k + 2 * W + self.margin, M))
         ids, dists = self._db.query_batch(Z, k_fetch)
         rows = np.arange(M)[:, None]
-        out = np.ones(M, dtype=np.float64)
+        out = np.zeros(M, dtype=np.float64)
         for i in range(M):
             cand = ids[i]
             d = dists[i]
@@ -200,12 +218,12 @@ class RAFA(BaseDetector):
             cand = cand[genuine]
             d = d[genuine]
             if cand.size == 0:
-                # No genuine neighbours at all -> fully sparse -> anomaly.
-                out[i] = 1.0
+                # No genuine neighbours at all -> fully sparse -> density 0.
+                out[i] = 0.0
                 continue
             d = d[:k]
             in_radius = (d <= radius).sum()
-            out[i] = 1.0 - in_radius / k
+            out[i] = in_radius / k
         return out
 
     # ------------------------------------------------------------------ #
@@ -229,7 +247,18 @@ class RAFA(BaseDetector):
             self._db.set_collection(name="rafa")
             self._db.ingest(Z)
             radius, _p = self._calibrate(Z)
-            win_score = self._score_windows(Z, radius)
+            density = self._density_windows(Z, radius)
+            # p0: "normal sparsity" level = mean within-radius proportion over
+            # up to calib_samples (<= 1000) calibration windows.
+            M = Z.shape[0]
+            s = min(self.calib_samples, M)
+            rng = np.random.default_rng(0)
+            sel = rng.choice(M, size=s, replace=False)
+            p0 = float(np.mean(density[sel]))
+            self.p0 = max(p0, 1e-9)
+            # score: density == p0 -> 0 (normal); density == 0 -> 1 (anomaly);
+            # denser-than-mean windows clamp to 0. Linear in between.
+            win_score = np.clip(1.0 - density / self.p0, 0.0, 1.0)
             # Fold window scores back onto the series timeline (max over
             # overlapping windows), giving one score per timestep.
             n = np.asarray(X).reshape(-1).shape[0]
