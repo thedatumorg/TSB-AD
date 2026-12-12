@@ -123,40 +123,41 @@ class RAFA(BaseDetector):
 
     # ------------------------------------------------------------------ #
     def _calibrate(self, Z):
-        """Calibrate radius as the median (P50) of the kNN distance
-        distribution.
+        """Calibrate radius as P50 of genuine-neighbor kNN distances.
 
-        1. Sample ``calib_samples`` (<= 1000) rows from the collection
-           (whole collection if smaller), without replacement.
-        2. Full pairwise squared-L2 matrix on the sample, minus the
-           diagonal; take each row's ``k`` smallest off-diagonal
-           distances -> the kNN distance sample.
-        3. ``radius = P50`` of that distribution.
-
-        The radius sits at the "typical" nearest-neighbour distance —
-        roughly half the neighbours should be inside it.
+        Excludes overlapping windows (|dt| < W) from the distance sample
+        so the radius reflects typical genuine-neighbor distances.
         """
         M = Z.shape[0]
+        W = self.slidingWindow
         s = min(self.calib_samples, M)
         k = self.n_neighbors
         if s <= k:
-            # Degenerate collection: radius=inf lets any finite neighbour
-            # count as in-radius.
             self._calib = {'radius': float('inf'), 'n_sample': s}
             return float('inf')
         rng = np.random.default_rng(0)
         sel = rng.choice(M, size=s, replace=False)
         S = Z[sel]
-        # Squared L2, matching Chroma's hnsw:space="l2" distances.
         nrm = (S ** 2).sum(axis=1)
         d2 = nrm[:, None] + nrm[None, :] - 2.0 * (S @ S.T)
         d2 = np.maximum(d2, 0.0)
-        np.fill_diagonal(d2, np.inf)
-        # Per-row k nearest off-diagonal distances.
-        part = np.argpartition(d2, k, axis=1)[:, :k]
+        # Exclude self and overlapping windows from the distance sample.
+        overlap = np.abs(sel[:, None] - sel[None, :]) < W
+        d2[overlap] = np.inf
+        d2[np.diag_indices(s)] = np.inf
+        # Per-row k nearest genuine distances.
+        valid = np.isfinite(d2)
+        if valid.sum() < k:
+            self._calib = {'radius': float('inf'), 'n_sample': s}
+            return float('inf')
+        part = np.argpartition(np.where(valid, d2, np.inf), k, axis=1)[:, :k]
         rows_idx = np.arange(s)[:, None]
-        d_knn = d2[rows_idx, part]
-        radius = max(float(np.percentile(d_knn, 50)), 1e-9)
+        d_knn = np.where(np.isfinite(d2[rows_idx, part]), d2[rows_idx, part], np.inf)
+        d_knn = d_knn[np.isfinite(d_knn)]
+        if d_knn.size == 0:
+            self._calib = {'radius': float('inf'), 'n_sample': s}
+            return float('inf')
+        radius = max(float(np.percentile(d_knn, 25)), 1e-9)
         self._calib = {'radius': radius, 'n_sample': s}
         return radius
 
@@ -191,19 +192,19 @@ class RAFA(BaseDetector):
             cand = cand[mask]
             d = d[mask]
             if cand.size == 0:
-                continue  # density stays 0 -> max anomaly
-            # Genuine neighbours: not self, not a same-series overlap.
+                continue
             genuine = (cand != i) & (np.abs(cand - rows[i, 0]) >= W)
             d = d[genuine]
             if d.size == 0:
-                continue  # density stays 0 -> max anomaly
-            density[i] = (d <= radius).sum() / d.size
-        # Relative score: deficit from mean density.
+                continue
+            k_use = min(k, d.size)
+            d_k = np.partition(d, k_use - 1)[:k_use]
+            density[i] = (d_k <= radius).sum() / k_use
         avg = density.mean()
         if avg < 1e-12:
-            # Degenerate: all densities zero -> uniform anomaly score.
             return np.ones(M, dtype=np.float64)
         out = 1.0 - density / avg
+        out = np.where(np.isfinite(out), out, 1.0)
         return out
 
     # ------------------------------------------------------------------ #
