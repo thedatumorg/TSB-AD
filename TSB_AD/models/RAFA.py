@@ -130,12 +130,15 @@ class RAFA(BaseDetector):
         Returns ``(radius, avg_density)``.
         """
         M = Z.shape[0]
-        s = min(self.calib_samples, M)
+        W = self.slidingWindow
+        # Cap s so evenly spaced picks stay >= W apart; then every sampled row
+        # keeps genuine (non-overlap) partners after filtering.
+        s = min(self.calib_samples, M // W if M >= W else 0, M)
         k = self.n_neighbors
         if s <= k:
             self._calib = {'radius': float('inf'), 'avg_density': 1.0, 'n_sample': s}
             return float('inf'), 1.0
-        sel = np.random.default_rng(0).choice(M, size=s, replace=False)
+        sel = np.unique(np.linspace(0, M - 1, s).astype(int))
         S = Z[sel]
         nrm = (S ** 2).sum(axis=1)
         d2 = np.maximum(nrm[:, None] + nrm[None, :] - 2.0 * (S @ S.T), 0.0)

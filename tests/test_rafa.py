@@ -64,14 +64,15 @@ def _knn_dist_sample(x, W, k, n_calib, seed=0):
     rows = [X[i:i + W] for i in range(M)]
     Z = np.stack([r if r.std() < 1e-12 else (r - r.mean()) / r.std()
                   for r in rows])
-    sel = np.random.default_rng(seed).choice(M, n_calib, replace=False)
+    s = min(n_calib, M // W if M >= W else 0, M)
+    sel = np.unique(np.linspace(0, M - 1, s).astype(int))
     S = Z[sel]
     sq = (S ** 2).sum(axis=1)
     d2 = np.maximum(sq[:, None] + sq[None, :] - 2.0 * (S @ S.T), 0.0)
     overlap = np.abs(sel[:, None] - sel[None, :]) < W  # diagonal + near-duplicates
     d2[overlap] = np.inf
     part = np.argpartition(d2, k, axis=1)[:, :k]
-    return d2[np.arange(n_calib)[:, None], part]
+    return d2[np.arange(len(sel))[:, None], part]
 
 
 def test_calibration_matches_brute_force():
@@ -83,7 +84,8 @@ def test_calibration_matches_brute_force():
     d = RAFA(slidingWindow=W, n_neighbors=k, calib_samples=n_calib).fit(x)
     cal = d._calib
     assert set(cal) == {'radius', 'avg_density', 'n_sample'}
-    assert cal['n_sample'] == n_calib
+    M = len(x) - W + 1
+    assert cal['n_sample'] == min(n_calib, M // W, M)  # spaced-sampling cap
     assert 0.0 < cal['avg_density'] <= 1.0
 
     d2s = _knn_dist_sample(x, W, k, n_calib)  # squared-L2, same as Chroma
