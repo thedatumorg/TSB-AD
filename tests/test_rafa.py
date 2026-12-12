@@ -1,8 +1,7 @@
 """Tests for the RAFA v3 self-reference sparsity detector.
-  1. Score range and quantization: score = 1 - (k_in_radius / k) must lie
-     in [0, 1] and be a multiple of 1/k on the window grid.
+  1. Score range and quantization: score = clip(1 - (c/k)/p0, 0, 1)
+     must lie in [0, 1] and take values from the {c = 0..k} grid.
   2. Calibration: radius = median of the kNN distance distribution,
-     p = 0.5 (checked against a brute-force recompute).
   3. Spike detection: a level spike must score above quiet segments.
   4. Edge cases: n < W must raise; n == W must run and produce finite
      scores.
@@ -40,10 +39,13 @@ def test_scores_range_and_quantization():
     assert s.shape == (len(x),)
     assert np.isfinite(s).all()
     assert s.min() >= 0.0 and s.max() <= 1.0
-    allowed = np.round(np.arange(k + 1) / k, 10)
-    vals = np.unique(np.round(s, 10))
+    # score = clip(1 - (c/k)/p0, 0, 1), c in {0..k} -> finite allowed set
+    p0 = d.p0
+    allowed = np.array([float(np.clip(1.0 - c / (k * p0), 0.0, 1.0))
+                        for c in range(k + 1)])
+    vals = np.unique(s)
     for v in vals:
-        assert min(abs(v - a) for a in allowed) < 1e-8, (v, allowed)
+        assert np.any(np.abs(allowed - v) < 1e-8), (v, allowed)
     d.close()
 
 
@@ -87,7 +89,6 @@ def test_calibration_matches_brute_force():
     d2s = _knn_dist_sample(x, W, k, n_calib)  # squared-L2, same as Chroma
     med = float(np.percentile(d2s, 50))
     assert abs(cal['radius'] / med - 1.0) < 0.02, (cal['radius'], med)
-    assert cal['p'] == 0.5
     d.close()
 
 
@@ -142,8 +143,8 @@ def test_minimum_length_runs():
 # --------------------------------------------------------------------------- #
 # 5. Scoring path vs. brute force
 # --------------------------------------------------------------------------- #
-def _brute_window_scores(x, W, k, radius):
-    """Per-window score = 1 - (#genuine kNN within radius)/k, brute force."""
+def _brute_window_scores(x, W, k, radius, p0=1.0):
+    """Per-window score = clip(1 - (c/k)/p0, 0, 1), brute force."""
     n = len(x)
     M = n - W + 1
     X = x.reshape(-1)
@@ -157,7 +158,7 @@ def _brute_window_scores(x, W, k, radius):
     part = np.argpartition(d2f, k, axis=1)[:, :k]
     kdist = d2f[np.arange(M)[:, None], part]
     inr = (kdist <= radius).sum(axis=1)
-    return 1.0 - inr / k
+    return np.clip(1.0 - inr / k / p0, 0.0, 1.0)
 
 
 def test_scoring_matches_brute_force():
@@ -172,7 +173,8 @@ def test_scoring_matches_brute_force():
     d = RAFA(slidingWindow=W,
              expected_anomaly_rate=0.05, calib_samples=300).fit(x)
     radius = d._calib['radius']
-    expected = _brute_window_scores(x, W, k, radius)
+    p0 = d.p0
+    expected = _brute_window_scores(x, W, k, radius, p0=p0)
     got = d.decision_scores_
     got_w = got[np.arange(len(x) - W + 1)]
     diff = np.abs(got_w - expected)

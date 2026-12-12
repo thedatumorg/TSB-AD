@@ -135,7 +135,7 @@ class RAFA(BaseDetector):
 
     # ------------------------------------------------------------------ #
     def _calibrate(self, Z):
-        """Calibrate radius and p on the *neighbourhood (kNN) distance*
+        """Calibrate the radius on the *neighbourhood (kNN) distance*
         distribution.
 
         1. Sample ``calib_samples`` (<= 1000) rows from the collection
@@ -144,8 +144,7 @@ class RAFA(BaseDetector):
            diagonal; take each row's ``k`` smallest off-diagonal
            distances -> the kNN distance sample (~ s*k values, i.e.
            ~1 million distances for s=1000, k=1000-scale samples).
-        3. ``radius = P50`` (median) of *that* distribution, and
-           ``p = 0.5``.
+        3. ``radius = P50`` (median) of *that* distribution.
 
         Calibrating on the kNN scale (not the raw all-pairs scale) is
         what makes the scoring threshold meaningful: scoring counts how
@@ -161,10 +160,10 @@ class RAFA(BaseDetector):
             # meaningful radius. radius=inf lets any finite neighbour
             # count as in-radius; windows with no genuine neighbours
             # still score as anomalies.
-            self._calib = {'radius': float('inf'), 'p': 0.0,
+            self._calib = {'radius': float('inf'),
                            'q_lo': self.q_lo, 'q_hi': self.q_hi,
                            'n_sample': s}
-            return float('inf'), 0.0
+            return float('inf')
         rng = np.random.default_rng(0)
         sel = rng.choice(M, size=s, replace=False)
         S = Z[sel]
@@ -182,12 +181,11 @@ class RAFA(BaseDetector):
         # neighbour" scale, so windows with more than half their k
         # neighbours closer than a typical neighbour read as dense/normal.
         radius = max(float(np.percentile(d_knn, 50.0)), 1e-9)
-        p = 0.5
-        self._calib = {'radius': radius, 'p': p,
+        self._calib = {'radius': radius,
                        'radius_quantile': 50.0,
                        'q_lo': self.q_lo, 'q_hi': self.q_hi,
                        'n_sample': s}
-        return radius, p
+        return radius
 
     # ------------------------------------------------------------------ #
     def _density_windows(self, Z, radius):
@@ -246,7 +244,7 @@ class RAFA(BaseDetector):
             self._db = VectorDB(path=self._db_dir)
             self._db.set_collection(name="rafa")
             self._db.ingest(Z)
-            radius, _p = self._calibrate(Z)
+            radius = self._calibrate(Z)
             density = self._density_windows(Z, radius)
             # p0: "normal sparsity" level = mean within-radius proportion over
             # up to calib_samples (<= 1000) calibration windows.
