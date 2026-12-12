@@ -190,7 +190,8 @@ class RAFA(BaseDetector):
     # ------------------------------------------------------------------ #
     def _density_windows(self, Z, radius):
         """Per-window within-radius proportion (density) in [0, 1]:
-        density[i] = (# genuine neighbours within radius) / n_neighbors.
+        density[i] = (# genuine neighbours within radius) / k_used,
+        where k_used = min(n_neighbors, #genuine neighbours available).
 
         For each window, fetch k + 2W + margin neighbours (HNSW recall
         headroom to survive filtering), drop the row itself and same-series
@@ -219,9 +220,14 @@ class RAFA(BaseDetector):
                 # No genuine neighbours at all -> fully sparse -> density 0.
                 out[i] = 0.0
                 continue
-            d = d[:k]
+            # k_used: the actual number of genuine neighbours available
+            # (capped at k).  Normalising by k_used -- not the fixed k --
+            # keeps the density a true within-radius proportion even when
+            # fewer than k genuine neighbours exist.
+            k_used = min(k, d.size)
+            d = d[:k_used]
             in_radius = (d <= radius).sum()
-            out[i] = in_radius / k
+            out[i] = in_radius / k_used
         return out
 
     # ------------------------------------------------------------------ #
