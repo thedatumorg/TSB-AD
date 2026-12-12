@@ -8,11 +8,8 @@ Calibration (fit time)
 ----------------------
 1. Sample ``calib_samples`` (<= 1000) rows from the collection.
 2. Compute the full pairwise distance matrix on the sample.
-3. Take the ``q_lo`` / ``q_hi`` percentiles of those distances, where the
-   percentiles are derived from the expected anomaly rate (not hardcoded):
-   ``q_lo = clip(100 * rate, 1, 50)``, ``q_hi = 100 - q_lo``.
-4. ``radius = P(q_hi)`` and ``p = P(q_lo) / P(q_hi)`` (calibrated, not
-   a hyperparameter).
+3. ``radius = median`` of those distances (the 50th percentile — the
+   "typical neighbour" scale), and ``p = 0.5``.
 
 Scoring
 -------
@@ -55,13 +52,10 @@ class RAFA(BaseDetector):
     ----------
     slidingWindow : int
         Window length W (timesteps).
-    n_neighbors : int
-        Number of genuine nearest neighbours ``k`` used for the density
-        ratio (default 5).
     expected_anomaly_rate : float
-        Expected fraction of anomalous windows.  Drives the calibration
-        percentiles ``q_lo = clip(100*rate, 1, 50)`` and
-        ``q_hi = 100 - q_lo`` (e.g. rate=0.05 -> 5/95).
+        Expected fraction of anomalous windows; stored as calibration
+        metadata (``q_lo``/``q_hi``) for provenance.  The radius itself
+        is the median of the calibration distances (see Notes).
     calib_samples : int
         Maximum number of rows sampled for the pairwise-distance
         calibration (default 1000; the whole collection is used if it is
@@ -74,12 +68,13 @@ class RAFA(BaseDetector):
         percentile.
     """
 
-    def __init__(self, slidingWindow=64, n_neighbors=5,
+    n_neighbors = 5
+
+    def __init__(self, slidingWindow=64,
                  expected_anomaly_rate=0.05, calib_samples=1000,
                  margin=20, n_jobs=1, contamination=0.1):
         super().__init__(contamination=contamination)
         self.slidingWindow = int(slidingWindow)
-        self.n_neighbors = int(n_neighbors)
         self.expected_anomaly_rate = float(expected_anomaly_rate)
         self.calib_samples = int(calib_samples)
         self.margin = int(margin)
@@ -132,8 +127,8 @@ class RAFA(BaseDetector):
            diagonal; take each row's ``k`` smallest off-diagonal
            distances -> the kNN distance sample (~ s*k values, i.e.
            ~1 million distances for s=1000, k=1000-scale samples).
-        3. ``p_lo = P(q_lo)``, ``p_hi = P(q_hi)`` of *that* distribution.
-        4. ``radius = p_hi`` and ``p = p_lo / radius``.
+        3. ``radius = P50`` (median) of *that* distribution, and
+           ``p = 0.5``.
 
         Calibrating on the kNN scale (not the raw all-pairs scale) is
         what makes the scoring threshold meaningful: scoring counts how
@@ -165,11 +160,14 @@ class RAFA(BaseDetector):
         part = np.argpartition(d2, k, axis=1)[:, :k]
         rows_idx = np.arange(s)[:, None]
         d_knn = d2[rows_idx, part]
-        p_lo = float(np.percentile(d_knn, self.q_lo))
-        p_hi = float(np.percentile(d_knn, self.q_hi))
-        radius = max(p_hi, 1e-9)
-        p = min(max(p_lo / radius, 0.0), 1.0)
+        # Radius = median of the calibration distances (not a rate-derived
+        # percentile): the 50th percentile is the natural "typical
+        # neighbour" scale, so windows with more than half their k
+        # neighbours closer than a typical neighbour read as dense/normal.
+        radius = max(float(np.percentile(d_knn, 50.0)), 1e-9)
+        p = 0.5
         self._calib = {'radius': radius, 'p': p,
+                       'radius_quantile': 50.0,
                        'q_lo': self.q_lo, 'q_hi': self.q_hi,
                        'n_sample': s}
         return radius, p

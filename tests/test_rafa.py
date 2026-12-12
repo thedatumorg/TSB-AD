@@ -1,10 +1,8 @@
 """Tests for the RAFA v3 self-reference sparsity detector.
-
-Covers:
   1. Score range and quantization: score = 1 - (k_in_radius / k) must lie
      in [0, 1] and be a multiple of 1/k on the window grid.
-  2. Calibration: radius = P(q_hi) and p = P(q_lo)/P(q_hi) of the kNN
-     distance distribution (checked against a brute-force recompute).
+  2. Calibration: radius = median of the kNN distance distribution,
+     p = 0.5 (checked against a brute-force recompute).
   3. Spike detection: a level spike must score above quiet segments.
   4. Edge cases: n < W must raise; n == W must run and produce finite
      scores.
@@ -34,10 +32,10 @@ from TSB_AD.models.RAFA import RAFA  # noqa: E402
 # --------------------------------------------------------------------------- #
 def test_scores_range_and_quantization():
     W = 32
-    k = 5
+    k = RAFA.n_neighbors
     rng = np.random.default_rng(0)
     x = np.cumsum(rng.normal(0, 1, 2000))
-    d = RAFA(slidingWindow=W, n_neighbors=k).fit(x)
+    d = RAFA(slidingWindow=W).fit(x)
     s = d.decision_scores_
     assert s.shape == (len(x),)
     assert np.isfinite(s).all()
@@ -75,22 +73,21 @@ def _knn_dist_sample(x, W, k, n_calib, seed=0):
 
 def test_calibration_matches_brute_force():
     W = 32
-    k = 5
+    k = RAFA.n_neighbors
     rate = 0.05
     n_calib = 200
     rng = np.random.default_rng(1)
     x = np.cumsum(rng.normal(0, 1, 3000))
-    d = RAFA(slidingWindow=W, n_neighbors=k, expected_anomaly_rate=rate,
+    d = RAFA(slidingWindow=W, expected_anomaly_rate=rate,
              calib_samples=n_calib).fit(x)
     cal = d._calib
     assert cal['q_lo'] == 5.0 and cal['q_hi'] == 95.0
     assert cal['n_sample'] == n_calib
 
     d2s = _knn_dist_sample(x, W, k, n_calib)  # squared-L2, same as Chroma
-    p_lo = float(np.percentile(d2s, 5))
-    p_hi = float(np.percentile(d2s, 95))
-    assert abs(cal['radius'] / p_hi - 1.0) < 0.02, (cal['radius'], p_hi)
-    assert abs(cal['p'] / (p_lo / p_hi) - 1.0) < 0.05, (cal['p'], p_lo / p_hi)
+    med = float(np.percentile(d2s, 50))
+    assert abs(cal['radius'] / med - 1.0) < 0.02, (cal['radius'], med)
+    assert cal['p'] == 0.5
     d.close()
 
 
@@ -108,7 +105,7 @@ def test_spike_scores_higher_than_quiet():
     spike = slice(spike_start, spike_start + 50)
     quiet = slice(200, 800)
 
-    d = RAFA(slidingWindow=W, n_neighbors=5).fit(series)
+    d = RAFA(slidingWindow=W).fit(series)
     s = d.decision_scores_
     assert np.median(s[spike]) > np.median(s[quiet]), (
         np.median(s[spike]), np.median(s[quiet]))
@@ -170,9 +167,9 @@ def test_scoring_matches_brute_force():
     # window folds into a window-start position with a higher score,
     # timeline[start] == win_score[start] holds exactly.
     W = 32
-    k = 5
+    k = RAFA.n_neighbors
     x = np.linspace(1.0, 500.0, 1200)
-    d = RAFA(slidingWindow=W, n_neighbors=k,
+    d = RAFA(slidingWindow=W,
              expected_anomaly_rate=0.05, calib_samples=300).fit(x)
     radius = d._calib['radius']
     expected = _brute_window_scores(x, W, k, radius)
