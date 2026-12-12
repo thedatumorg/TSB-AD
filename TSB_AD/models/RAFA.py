@@ -7,8 +7,8 @@ calibrated "normal" radius.
 Calibration (fit time)
 ----------------------
 1. Sample ``calib_samples`` (<= 1000) rows from the collection.
-2. Compute the per-row ``n_neighbors`` nearest (off-diagonal) squared
-   L2 distances within the sample.
+2. Compute the per-row ``n_neighbors`` nearest genuine (off-diagonal,
+   non-overlapping: start times >= W apart) squared L2 distances.
 3. ``radius = P50`` of that distance sample (calibrated, not a
    hyperparameter).
 
@@ -115,31 +115,60 @@ class RAFA(BaseDetector):
         return Z, idx
 
     # ------------------------------------------------------------------ #
-    def _calibrate(self, Z):
+    def _calibrate(self, Z, idx):
         """Calibrate radius as P50 of the kNN distance sample.
 
-        Sample rows, compute the per-row k nearest (off-diagonal) squared
-        L2 distances, and take the 50th percentile of the whole sample.
+        Sample rows, compute the per-row k nearest genuine (off-diagonal,
+        non-overlapping: |start_i - start_j| >= W) squared L2 distances,
+        and take the 50th percentile of the whole sample. Also computes the
+        average density (mean per-row fraction of genuine neighbours within
+        the radius) used to normalise scores.
+
+        Overlap pairs are excluded so the radius is not deflated by the
+        stride-1 near-duplicate windows (same rule as ``_score_windows``).
+
+        Returns ``(radius, avg_density)``.
         """
         M = Z.shape[0]
         s = min(self.calib_samples, M)
         k = self.n_neighbors
         if s <= k:
-            self._calib = {'radius': float('inf'), 'n_sample': s}
-            return float('inf')
+            self._calib = {'radius': float('inf'), 'avg_density': 1.0, 'n_sample': s}
+            return float('inf'), 1.0
         sel = np.random.default_rng(0).choice(M, size=s, replace=False)
         S = Z[sel]
         nrm = (S ** 2).sum(axis=1)
         d2 = np.maximum(nrm[:, None] + nrm[None, :] - 2.0 * (S @ S.T), 0.0)
-        d2[np.diag_indices(s)] = np.inf
+        overlap = np.abs(idx[sel][:, None] - idx[sel][None, :]) < self.slidingWindow
+        d2[overlap] = np.inf  # diagonal + same-window near-duplicates
         part = np.argpartition(d2, k, axis=1)[:, :k]
         d_knn = d2[np.arange(s)[:, None], part]
+        d_knn = d_knn[np.isfinite(d_knn)]
+        if d_knn.size == 0:
+            self._calib = {'radius': float('inf'), 'avg_density': 1.0, 'n_sample': s}
+            return float('inf'), 1.0
         radius = max(float(np.percentile(d_knn, 50)), 1e-9)
-        self._calib = {'radius': radius, 'n_sample': s}
-        return radius
+        # Average density: per-row fraction of genuine neighbours within the
+        # radius, averaged over the sample. Used by ``_score_windows`` to
+        # normalise the per-window density deficit.
+        per_row = np.empty(s)
+        ok_rows = 0
+        for r in range(s):
+            row = d2[r]
+            g = row[np.isfinite(row) & (row > 0)]  # genuine (non-overlap) distances
+            if g.size == 0:
+                per_row[r] = np.nan
+                continue
+            per_row[r] = (g <= radius).mean()
+            ok_rows += 1
+        avg_density = float(np.nanmean(per_row)) if ok_rows else 1.0
+        if not np.isfinite(avg_density) or avg_density < 1e-12:
+            avg_density = 1.0
+        self._calib = {'radius': radius, 'avg_density': avg_density, 'n_sample': s}
+        return radius, avg_density
 
     # ------------------------------------------------------------------ #
-    def _score_windows(self, Z, radius):
+    def _score_windows(self, Z, radius, avg_density):
         """Per-window anomaly score: relative density deficit.
 
         For each window, fetch enough candidates from HNSW to survive
@@ -175,10 +204,9 @@ class RAFA(BaseDetector):
             if d.size == 0:
                 continue
             density[i] = (d <= radius).sum() / d.size
-        avg = density.mean()
-        if avg < 1e-12:
+        if avg_density < 1e-12:
             return np.ones(M, dtype=np.float64)
-        out = 1.0 - density / avg
+        out = 1.0 - density / avg_density
         out = np.where(np.isfinite(out), out, 1.0)
         return out
 
@@ -202,8 +230,8 @@ class RAFA(BaseDetector):
             self._db = VectorDB(path=self._db_dir)
             self._db.set_collection(name="rafa")
             self._db.ingest(Z)
-            radius = self._calibrate(Z)
-            win_score = self._score_windows(Z, radius)
+            radius, avg_density = self._calibrate(Z, idx)
+            win_score = self._score_windows(Z, radius, avg_density)
             # Fold window scores back onto the series timeline (max over
             # overlapping windows), giving one score per timestep.
             n = np.asarray(X).reshape(-1).shape[0]

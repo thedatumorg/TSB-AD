@@ -55,7 +55,8 @@ def _knn_dist_sample(x, W, k, n_calib, seed=0):
     """kNN (squared L2) distance distribution within a sample of rows.
 
     Mirrors RAFA._calibrate: sample rows, full pairwise matrix on the
-    sample (diagonal -> inf), per-row k smallest off-diagonal distances.
+    sample (diagonal + |start_i - start_j| < W -> inf), per-row k smallest
+    genuine distances.
     """
     n = len(x)
     M = n - W + 1
@@ -67,7 +68,8 @@ def _knn_dist_sample(x, W, k, n_calib, seed=0):
     S = Z[sel]
     sq = (S ** 2).sum(axis=1)
     d2 = np.maximum(sq[:, None] + sq[None, :] - 2.0 * (S @ S.T), 0.0)
-    np.fill_diagonal(d2, np.inf)
+    overlap = np.abs(sel[:, None] - sel[None, :]) < W  # diagonal + near-duplicates
+    d2[overlap] = np.inf
     part = np.argpartition(d2, k, axis=1)[:, :k]
     return d2[np.arange(n_calib)[:, None], part]
 
@@ -80,8 +82,9 @@ def test_calibration_matches_brute_force():
     x = np.cumsum(rng.normal(0, 1, 3000))
     d = RAFA(slidingWindow=W, n_neighbors=k, calib_samples=n_calib).fit(x)
     cal = d._calib
-    assert set(cal) == {'radius', 'n_sample'}
+    assert set(cal) == {'radius', 'avg_density', 'n_sample'}
     assert cal['n_sample'] == n_calib
+    assert 0.0 < cal['avg_density'] <= 1.0
 
     d2s = _knn_dist_sample(x, W, k, n_calib)  # squared-L2, same as Chroma
     p50 = float(np.percentile(d2s, 50))
