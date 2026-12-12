@@ -7,28 +7,26 @@ calibrated "normal" radius.
 Calibration (fit time)
 ----------------------
 1. Sample ``calib_samples`` (<= 1000) rows from the collection.
-2. Compute the full pairwise distance matrix on the sample.
-3. Take the ``q_lo`` / ``q_hi`` percentiles of those distances, where the
-   percentiles are derived from the expected anomaly rate (not hardcoded):
-   ``q_lo = clip(100 * rate, 1, 50)``, ``q_hi = 100 - q_lo``.
-4. ``radius = P(q_hi)`` and ``p = P(q_lo) / P(q_hi)`` (calibrated, not
-   a hyperparameter).
+2. Compute the per-row ``n_neighbors`` nearest (off-diagonal) squared
+   L2 distances within the sample.
+3. ``radius = P50`` of that distance sample (calibrated, not a
+   hyperparameter).
 
 Scoring
 -------
-For every window, fetch its ``n_neighbors`` nearest genuine neighbours
-(same-series overlap ``|dt| < W`` excluded) and set
+For every window, fetch enough candidates from HNSW to survive
+same-series overlap filtering (``|dt| < W`` excluded), then use **all**
+remaining genuine neighbours:
 
-    density = (# neighbours within radius) / n_neighbors        in [0, 1]
-    score   = 1 - density
+    density = (# genuine neighbours within radius) / n_genuine
+    score   = 1 - (density / avg_density)
 
-    density 0  ->  all neighbours outside the radius  ->  anomaly
-    density 1  ->  dense lookalikes inside the radius ->  normal
+    score <= 0 -> denser than the collection average (very normal)
+    score  > 0 -> sparser than the collection average (anomalous)
+    score = 1  -> no genuine neighbour within radius
 
 ``decision_scores_`` uses the higher-is-more-anomalous convention
-(expected by the benchmark metrics), so ``score = 1 - density``.
-The binary cut is ``score > 1 - p`` (equivalently ``density < p``),
-replacing the default contamination-percentile threshold.
+(expected by the benchmark metrics).
 
 Notes
 -----
@@ -59,9 +57,8 @@ class RAFA(BaseDetector):
         Number of genuine nearest neighbours ``k`` used for the density
         ratio (default 5).
     expected_anomaly_rate : float
-        Expected fraction of anomalous windows.  Drives the calibration
-        percentiles ``q_lo = clip(100*rate, 1, 50)`` and
-        ``q_hi = 100 - q_lo`` (e.g. rate=0.05 -> 5/95).
+        Accepted for wrapper/HP compatibility; not used by the P50
+        radius calibration.
     calib_samples : int
         Maximum number of rows sampled for the pairwise-distance
         calibration (default 1000; the whole collection is used if it is
@@ -69,9 +66,8 @@ class RAFA(BaseDetector):
     margin : int
         Extra neighbours fetched beyond ``k + 2W`` for HNSW recall.
     contamination : float
-        Passed to BaseDetector for API compatibility; the binary cut is
-        the calibrated ``1 - p`` threshold, not a contamination
-        percentile.
+        Passed to BaseDetector for API compatibility; unused (the metric
+        layer sweeps thresholds).
     """
 
     def __init__(self, slidingWindow=64, n_neighbors=100,
@@ -84,9 +80,6 @@ class RAFA(BaseDetector):
         self.calib_samples = int(calib_samples)
         self.margin = int(margin)
         self.n_jobs = int(n_jobs)
-        # Calibration percentiles derived from the expected anomaly rate.
-        self.q_lo = float(np.clip(100.0 * self.expected_anomaly_rate, 1.0, 50.0))
-        self.q_hi = float(100.0 - self.q_lo)
         self._db_dir = None
         self._db = None
         self._calib = None
@@ -123,41 +116,25 @@ class RAFA(BaseDetector):
 
     # ------------------------------------------------------------------ #
     def _calibrate(self, Z):
-        """Calibrate radius as P50 of genuine-neighbor kNN distances.
+        """Calibrate radius as P50 of the kNN distance sample.
 
-        Excludes overlapping windows (|dt| < W) from the distance sample
-        so the radius reflects typical genuine-neighbor distances.
+        Sample rows, compute the per-row k nearest (off-diagonal) squared
+        L2 distances, and take the 50th percentile of the whole sample.
         """
         M = Z.shape[0]
-        W = self.slidingWindow
         s = min(self.calib_samples, M)
         k = self.n_neighbors
         if s <= k:
             self._calib = {'radius': float('inf'), 'n_sample': s}
             return float('inf')
-        rng = np.random.default_rng(0)
-        sel = rng.choice(M, size=s, replace=False)
+        sel = np.random.default_rng(0).choice(M, size=s, replace=False)
         S = Z[sel]
         nrm = (S ** 2).sum(axis=1)
-        d2 = nrm[:, None] + nrm[None, :] - 2.0 * (S @ S.T)
-        d2 = np.maximum(d2, 0.0)
-        # Exclude self and overlapping windows from the distance sample.
-        overlap = np.abs(sel[:, None] - sel[None, :]) < W
-        d2[overlap] = np.inf
+        d2 = np.maximum(nrm[:, None] + nrm[None, :] - 2.0 * (S @ S.T), 0.0)
         d2[np.diag_indices(s)] = np.inf
-        # Per-row k nearest genuine distances.
-        valid = np.isfinite(d2)
-        if valid.sum() < k:
-            self._calib = {'radius': float('inf'), 'n_sample': s}
-            return float('inf')
-        part = np.argpartition(np.where(valid, d2, np.inf), k, axis=1)[:, :k]
-        rows_idx = np.arange(s)[:, None]
-        d_knn = np.where(np.isfinite(d2[rows_idx, part]), d2[rows_idx, part], np.inf)
-        d_knn = d_knn[np.isfinite(d_knn)]
-        if d_knn.size == 0:
-            self._calib = {'radius': float('inf'), 'n_sample': s}
-            return float('inf')
-        radius = max(float(np.percentile(d_knn, 25)), 1e-9)
+        part = np.argpartition(d2, k, axis=1)[:, :k]
+        d_knn = d2[np.arange(s)[:, None], part]
+        radius = max(float(np.percentile(d_knn, 50)), 1e-9)
         self._calib = {'radius': radius, 'n_sample': s}
         return radius
 
@@ -175,15 +152,15 @@ class RAFA(BaseDetector):
 
             score_i = 1 - (density_i / avg_density)
 
-            score 0   -> density equals the collection average
-            score > 0 -> sparser than average (anomalous)
-            score < 0 -> denser than average (very normal)
+            score <= 0 -> denser than average (very normal)
+            score  > 0 -> sparser than average (anomalous)
+
+        The score range is [1 - 1/avg, 1]; higher is more anomalous.
         """
         M, W = Z.shape
         k = self.n_neighbors
         k_fetch = max(k, min(k + 2 * W + self.margin, M))
         ids, dists = self._db.query_batch(Z, k_fetch)
-        rows = np.arange(M)[:, None]
         density = np.zeros(M, dtype=np.float64)
         for i in range(M):
             cand = ids[i]
@@ -193,13 +170,11 @@ class RAFA(BaseDetector):
             d = d[mask]
             if cand.size == 0:
                 continue
-            genuine = (cand != i) & (np.abs(cand - rows[i, 0]) >= W)
+            genuine = (cand != i) & (np.abs(cand - i) >= W)
             d = d[genuine]
             if d.size == 0:
                 continue
-            k_use = min(k, d.size)
-            d_k = np.partition(d, k_use - 1)[:k_use]
-            density[i] = (d_k <= radius).sum() / k_use
+            density[i] = (d <= radius).sum() / d.size
         avg = density.mean()
         if avg < 1e-12:
             return np.ones(M, dtype=np.float64)

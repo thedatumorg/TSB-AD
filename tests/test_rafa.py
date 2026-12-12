@@ -1,15 +1,15 @@
 """Tests for the RAFA v3 self-reference sparsity detector.
 
 Covers:
-  1. Score range and quantization: score = 1 - (k_in_radius / k) must lie
-     in [0, 1] and be a multiple of 1/k on the window grid.
-  2. Calibration: radius = P(q_hi) and p = P(q_lo)/P(q_hi) of the kNN
-     distance distribution (checked against a brute-force recompute).
+  1. Score shape/finiteness and upper bound: score = 1 - density/avg
+     with density in [0, 1], so max score <= 1 and min >= 1 - 1/avg.
+  2. Calibration: radius = P50 of the kNN distance sample (checked
+     against a brute-force recompute).
   3. Spike detection: a level spike must score above quiet segments.
   4. Edge cases: n < W must raise; n == W must run and produce finite
      scores.
-  5. Scoring path: per-window in-radius counts vs. brute force
-     (Chroma/HNSW path), on a small series.
+  5. Scoring path: per-window density vs. brute force (Chroma/HNSW
+     path), on a small series.
 
 Run with pytest, or standalone:
     ./.venv/bin/python tests/test_rafa.py
@@ -32,7 +32,7 @@ from TSB_AD.models.RAFA import RAFA  # noqa: E402
 # --------------------------------------------------------------------------- #
 # 1. Range + quantization
 # --------------------------------------------------------------------------- #
-def test_scores_range_and_quantization():
+def test_scores_shape_and_bounds():
     W = 32
     k = 5
     rng = np.random.default_rng(0)
@@ -41,11 +41,10 @@ def test_scores_range_and_quantization():
     s = d.decision_scores_
     assert s.shape == (len(x),)
     assert np.isfinite(s).all()
-    assert s.min() >= 0.0 and s.max() <= 1.0
-    allowed = np.round(np.arange(k + 1) / k, 10)
-    vals = np.unique(np.round(s, 10))
-    for v in vals:
-        assert min(abs(v - a) for a in allowed) < 1e-8, (v, allowed)
+    # density in [0, 1] => score = 1 - density/avg <= 1; lower bound can
+    # be negative (1 - 1/avg) when windows are denser than average.
+    assert s.max() <= 1.0 + 1e-9
+    assert s.min() >= -2.0  # sanity: 1 - 1/avg with avg in (0, 1]
     d.close()
 
 
@@ -76,21 +75,17 @@ def _knn_dist_sample(x, W, k, n_calib, seed=0):
 def test_calibration_matches_brute_force():
     W = 32
     k = 5
-    rate = 0.05
     n_calib = 200
     rng = np.random.default_rng(1)
     x = np.cumsum(rng.normal(0, 1, 3000))
-    d = RAFA(slidingWindow=W, n_neighbors=k, expected_anomaly_rate=rate,
-             calib_samples=n_calib).fit(x)
+    d = RAFA(slidingWindow=W, n_neighbors=k, calib_samples=n_calib).fit(x)
     cal = d._calib
-    assert cal['q_lo'] == 5.0 and cal['q_hi'] == 95.0
+    assert set(cal) == {'radius', 'n_sample'}
     assert cal['n_sample'] == n_calib
 
     d2s = _knn_dist_sample(x, W, k, n_calib)  # squared-L2, same as Chroma
-    p_lo = float(np.percentile(d2s, 5))
-    p_hi = float(np.percentile(d2s, 95))
-    assert abs(cal['radius'] / p_hi - 1.0) < 0.02, (cal['radius'], p_hi)
-    assert abs(cal['p'] / (p_lo / p_hi) - 1.0) < 0.05, (cal['p'], p_lo / p_hi)
+    p50 = float(np.percentile(d2s, 50))
+    assert abs(cal['radius'] / p50 - 1.0) < 0.02, (cal['radius'], p50)
     d.close()
 
 
@@ -145,8 +140,15 @@ def test_minimum_length_runs():
 # --------------------------------------------------------------------------- #
 # 5. Scoring path vs. brute force
 # --------------------------------------------------------------------------- #
-def _brute_window_scores(x, W, k, radius):
-    """Per-window score = 1 - (#genuine kNN within radius)/k, brute force."""
+def _brute_window_scores(x, W, k, radius, margin=20):
+    """Per-window score = 1 - density/avg, brute force.
+
+    Mirrors RAFA._score_windows: fetch the top ``k_fetch`` candidates
+    (including self/overlaps), drop non-genuine rows, and use ALL
+    remaining genuine neighbours:
+
+        density_i = (# genuine neighbours within radius) / n_genuine
+    """
     n = len(x)
     M = n - W + 1
     X = x.reshape(-1)
@@ -155,33 +157,36 @@ def _brute_window_scores(x, W, k, radius):
     idx = np.arange(M)
     sq = (Z ** 2).sum(axis=1)
     d2 = np.maximum(sq[:, None] + sq[None, :] - 2.0 * (Z @ Z.T), 0.0)
-    mask = (np.abs(idx[:, None] - idx[None, :]) >= W)
-    d2f = np.where(mask, d2, np.inf)
-    part = np.argpartition(d2f, k, axis=1)[:, :k]
-    kdist = d2f[np.arange(M)[:, None], part]
-    inr = (kdist <= radius).sum(axis=1)
-    return 1.0 - inr / k
+    k_fetch = max(k, min(k + 2 * W + margin, M))
+    part = np.argpartition(d2, k_fetch, axis=1)[:, :k_fetch]
+    cand = part
+    cdist = d2[np.arange(M)[:, None], part]
+    density = np.zeros(M)
+    for i in range(M):
+        genuine = (cand[i] != i) & (np.abs(cand[i] - i) >= W)
+        dd = cdist[i][genuine]
+        if dd.size:
+            density[i] = (dd <= radius).sum() / dd.size
+    avg = density.mean()
+    if avg < 1e-12:
+        return np.ones(M)
+    return 1.0 - density / avg
 
 
 def test_scoring_matches_brute_force():
-    # Strict monotone ramp: every window is unique, and the k true nearest
-    # neighbours of any window are the |dt|-farthest windows (all
-    # genuine).  So HNSW must return them exactly, and because no other
-    # window folds into a window-start position with a higher score,
-    # timeline[start] == win_score[start] holds exactly.
+    # Strict monotone ramp: every window is unique, so HNSW's top-k_fetch
+    # candidates are the |dt|-closest windows, which brute force matches
+    # exactly (ties at equal |dt| tolerated by a small slack).
     W = 32
     k = 5
     x = np.linspace(1.0, 500.0, 1200)
-    d = RAFA(slidingWindow=W, n_neighbors=k,
-             expected_anomaly_rate=0.05, calib_samples=300).fit(x)
+    d = RAFA(slidingWindow=W, n_neighbors=k, calib_samples=300).fit(x)
     radius = d._calib['radius']
     expected = _brute_window_scores(x, W, k, radius)
     got = d.decision_scores_
     got_w = got[np.arange(len(x) - W + 1)]
     diff = np.abs(got_w - expected)
-    # Ties at equal |dt| on a perfect ramp let HNSW and brute force pick
-    # different 5th neighbours; allow one quantization step of slack.
-    assert diff.max() <= 0.2 + 1e-9, f"max diff {diff.max()}"
+    assert diff.max() < 0.1, f"max diff {diff.max()}"
     assert diff.mean() < 0.05, f"mean diff {diff.mean()}"
     d.close()
 
