@@ -21,7 +21,7 @@ setup(
         'Programming Language :: Python :: 3.10',
         'Programming Language :: Python :: 3.11',
     ],
-    extras_require={'srsa': ['torch>=2.5']},
+    extras_require={'srsa': ['torch>=2.2.1']},
     package_data={'TSB_AD.models.srsa_inference': ['LICENSE']},
     install_requires=[
         'tqdm',

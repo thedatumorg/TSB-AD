@@ -18,8 +18,13 @@ def accumulation_dtype(x):
 
 def bf16_autocast(x):
     device = x.device.type
-    return (x.dtype in (torch.float32, torch.bfloat16) and torch.is_autocast_enabled(device)
-            and torch.get_autocast_dtype(device) == torch.bfloat16)
+    if x.dtype not in (torch.float32, torch.bfloat16):
+        return False
+    if hasattr(torch, "get_autocast_dtype"):
+        return torch.is_autocast_enabled(device) and torch.get_autocast_dtype(device) == torch.bfloat16
+    if device == "cuda":
+        return torch.is_autocast_enabled() and torch.get_autocast_gpu_dtype() == torch.bfloat16
+    return torch.is_autocast_cpu_enabled() and torch.get_autocast_cpu_dtype() == torch.bfloat16
 
 
 class StateLinear(nn.Linear):

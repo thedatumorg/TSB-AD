@@ -57,17 +57,32 @@ def _series(data):
     return values
 
 
-def _normalizer(prefix):
-    center = np.zeros(prefix.shape[1], dtype=np.float32)
-    scale = np.ones_like(center)
-    for index in range(len(center)):
-        values = prefix[:, index]
-        values = values[np.isfinite(values)]
-        if values.size:
-            low, center[index], high = np.quantile(values, [0.25, 0.5, 0.75])
-            if high - low >= 1e-3:
-                scale[index] = max(1e-3, (high - low) / 1.349)
-    return center, scale
+def _block_view(values, resolution):
+    starts = np.arange(0, len(values), resolution)
+    stops = np.minimum(starts + resolution, len(values))
+    centers = (starts + stops - 1) / 2
+    if resolution == 1:
+        return values, centers
+    finite = np.isfinite(values)
+    sums = np.add.reduceat(np.where(finite, values, 0), starts, axis=0, dtype=np.float64)
+    counts = np.add.reduceat(finite, starts, axis=0, dtype=np.int64)
+    pooled = np.divide(sums, counts, out=np.full_like(sums, np.nan), where=counts > 0)
+    return pooled.astype(np.float32), centers
+
+
+def _normalize_window(window):
+    finite = np.isfinite(window)
+    if finite.all():
+        quartiles = np.quantile(window, [.25, .5, .75], axis=0)
+    else:
+        quartiles = np.zeros((3, window.shape[1]))
+        for channel in np.flatnonzero(finite.any(axis=0)):
+            quartiles[:, channel] = np.quantile(window[finite[:, channel], channel], [.25, .5, .75])
+    center = quartiles[1].astype(np.float32)
+    spread = quartiles[2] - quartiles[0]
+    scale = np.where(spread >= 1e-3, np.maximum(1e-3, spread / 1.349), 1.).astype(np.float32)
+    clean = np.where(finite, window, center)
+    return np.clip((clean - center) / scale, -30., 30.), finite
 
 
 def _starts(length, window_size, step_size):
@@ -79,17 +94,12 @@ def _starts(length, window_size, step_size):
 
 
 class SRSA(BaseDetector):
-    """Calibrate robust scaling on the benchmark prefix and score the whole input.
+    """Offline six-resolution Softplus readout of the frozen SRSA-256 anomaly head."""
 
-    The 16,000-step network stays frozen. CUDA devices with compute capability
-    8.0 or newer use BF16 matrix multiplications with FP32 residuals, as in
-    the H100 evaluation. CPU and older CUDA devices use FP32.
-    """
+    resolutions = (1, 2, 4, 8, 16, 32)
 
     def __init__(self, window_size=2048, step_size=512, device=None, checkpoint_path=None):
         super().__init__()
-        if tuple(map(int, torch.__version__.split(".")[:2])) < (2, 5):
-            raise RuntimeError("SRSA requires PyTorch >= 2.5; install TSB_AD[srsa]")
         if (type(window_size) is not int or type(step_size) is not int
                 or not 0 < step_size <= window_size):
             raise ValueError("Expected integer 0 < step_size <= window_size")
@@ -113,52 +123,66 @@ class SRSA(BaseDetector):
         }
         net.load_state_dict(anomaly_weights, strict=True)
         self.model = net.to(self.device).eval()
-        self.stats = None
+        self.model.requires_grad_(False)
 
     def fit(self, X, y=None):
-        """Fit channel medians/IQRs only on the supplied filename-defined prefix."""
-        self._fit_data = _series(X).copy()
-        self.stats = _normalizer(self._fit_data)
-        self._fit_scores = None
+        """Score one observation matrix with the released, frozen parameters."""
+        self.decision_scores_ = self.decision_function(X)
         return self
 
-    @property
-    def decision_scores_(self):
-        """One score per calibration row, computed only when requested."""
-        if self.stats is None:
-            raise AttributeError("Call fit before reading decision_scores_")
-        if self._fit_scores is None:
-            self._fit_scores = self.decision_function(self._fit_data)
-            self._fit_data = None
-        return self._fit_scores
+    def _predict_batch(self, windows):
+        values, masks = zip(*windows)
+        x = torch.from_numpy(np.ascontiguousarray(np.stack(values))).to(self.device)
+        observed = torch.from_numpy(np.ascontiguousarray(np.stack(masks))).to(self.device)
+        batch, width, channels = x.shape
+        clock = torch.arange(width, device=self.device, dtype=torch.float64).expand(batch, -1)
+        active = torch.ones((batch, channels), device=self.device, dtype=torch.bool)
+        with torch.autocast(self.device.type, dtype=torch.bfloat16, enabled=self.bf16, cache_enabled=False):
+            logits, valid = self.model(x, observed, clock, active)
+        logits = logits.float().cpu().numpy()
+        valid = valid.cpu().numpy()
+        if not np.isfinite(logits[valid]).all():
+            raise ValueError("SRSA produced a nonfinite anomaly logit")
+        return logits, valid
+
+    def _view_logits(self, view):
+        width = min(self.window_size, len(view))
+        starts = _starts(len(view), width, self.step_size)
+        total = np.zeros(len(view), dtype=np.float64)
+        count = np.zeros(len(view), dtype=np.int32)
+        batch = min(12, max(1, 88 // view.shape[1]), len(starts)) if self.bf16 else 1
+        offset = 0
+        while offset < len(starts):
+            positions = starts[offset:offset + batch]
+            windows = [_normalize_window(view[t:t + width]) for t in positions]
+            # Keep the same matrix shapes in the final, partially filled batch.
+            windows.extend([windows[-1]] * (batch - len(windows)))
+            try:
+                logits, valid = self._predict_batch(windows)
+                if offset == 0 and batch > 1:
+                    single, _ = self._predict_batch(windows[:1])
+                    if np.max(np.abs(single[0] - logits[0])) > 1e-6:
+                        batch = max(1, batch // 2)
+                        continue
+            except torch.cuda.OutOfMemoryError:
+                if batch == 1:
+                    raise
+                batch = max(1, batch // 2)
+                continue
+            for start, z, ok in zip(positions, logits, valid):
+                total[start:start + width] += np.where(ok, z, 0.)
+                count[start:start + width] += ok
+            offset += len(positions)
+        return np.divide(total, count, out=np.zeros_like(total), where=count > 0)
 
     @torch.inference_mode()
     def decision_function(self, X):
-        if self.stats is None:
-            raise RuntimeError("Call fit(data_train) on the calibration prefix first")
         values = _series(X)
-        center, scale = self.stats
-        length, channels = values.shape
-        if channels != len(center):
-            raise ValueError("Calibration and scoring channel dimensions differ")
-        observed = np.isfinite(values)
-        values = np.where(observed, np.clip((values - center) / scale, -30, 30), 0)
-        width = min(length, self.window_size)
-        clock = torch.arange(width, device=self.device, dtype=torch.float64).unsqueeze(0)
-        active = torch.ones((1, channels), device=self.device, dtype=torch.bool)
-        total = np.zeros(length, dtype=np.float64)
-        count = np.zeros(length, dtype=np.int32)
-        with torch.autocast(self.device.type, dtype=torch.bfloat16, enabled=self.bf16):
-            for start in _starts(length, self.window_size, self.step_size):
-                region = slice(start, start + width)
-                x = torch.from_numpy(np.ascontiguousarray(values[region])).unsqueeze(0).to(self.device)
-                mask = torch.from_numpy(np.ascontiguousarray(observed[region])).unsqueeze(0).to(self.device)
-                logits, valid = self.model(x, mask, clock, active)
-                logits = logits[0].float().cpu().numpy()
-                valid = valid[0].cpu().numpy()
-                if not np.isfinite(logits[valid]).all():
-                    raise ValueError("SRSA produced a nonfinite anomaly logit")
-                total[region] += np.where(valid, logits, 0)
-                count[region] += valid
-        mean = np.divide(total, count, out=np.zeros_like(total), where=count > 0)
-        return np.where(count > 0, 1 / (1 + np.exp(-np.clip(mean, -700, 700))), 0)
+        clock = np.arange(len(values))
+        total = np.zeros(len(values), dtype=np.float64)
+        for resolution in self.resolutions:
+            view, centers = _block_view(values, resolution)
+            aligned = np.interp(clock, centers, self._view_logits(view))
+            total += np.logaddexp(0., aligned)
+        scores = total / len(self.resolutions)
+        return np.where(np.isfinite(values).any(axis=1), scores, 0.)
