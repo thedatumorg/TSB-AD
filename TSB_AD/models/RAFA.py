@@ -74,7 +74,7 @@ class RAFA(BaseDetector):
         percentile.
     """
 
-    def __init__(self, slidingWindow=64, n_neighbors=5,
+    def __init__(self, slidingWindow=64, n_neighbors=100,
                  expected_anomaly_rate=0.05, calib_samples=1000,
                  margin=20, n_jobs=1, contamination=0.1):
         super().__init__(contamination=contamination)
@@ -123,36 +123,27 @@ class RAFA(BaseDetector):
 
     # ------------------------------------------------------------------ #
     def _calibrate(self, Z):
-        """Calibrate radius and p on the *neighbourhood (kNN) distance*
+        """Calibrate radius as the median (P50) of the kNN distance
         distribution.
 
         1. Sample ``calib_samples`` (<= 1000) rows from the collection
            (whole collection if smaller), without replacement.
         2. Full pairwise squared-L2 matrix on the sample, minus the
            diagonal; take each row's ``k`` smallest off-diagonal
-           distances -> the kNN distance sample (~ s*k values, i.e.
-           ~1 million distances for s=1000, k=1000-scale samples).
-        3. ``p_lo = P(q_lo)``, ``p_hi = P(q_hi)`` of *that* distribution.
-        4. ``radius = p_hi`` and ``p = p_lo / radius``.
+           distances -> the kNN distance sample.
+        3. ``radius = P50`` of that distribution.
 
-        Calibrating on the kNN scale (not the raw all-pairs scale) is
-        what makes the scoring threshold meaningful: scoring counts how
-        many of a window's ``k`` nearest neighbours fall inside
-        ``radius``, so the radius must live on the same distance
-        distribution the neighbours are drawn from.
+        The radius sits at the "typical" nearest-neighbour distance —
+        roughly half the neighbours should be inside it.
         """
         M = Z.shape[0]
         s = min(self.calib_samples, M)
         k = self.n_neighbors
         if s <= k:
-            # Degenerate collection (fewer rows than neighbours): no
-            # meaningful radius. radius=inf lets any finite neighbour
-            # count as in-radius; windows with no genuine neighbours
-            # still score as anomalies.
-            self._calib = {'radius': float('inf'), 'p': 0.0,
-                           'q_lo': self.q_lo, 'q_hi': self.q_hi,
-                           'n_sample': s}
-            return float('inf'), 0.0
+            # Degenerate collection: radius=inf lets any finite neighbour
+            # count as in-radius.
+            self._calib = {'radius': float('inf'), 'n_sample': s}
+            return float('inf')
         rng = np.random.default_rng(0)
         sel = rng.choice(M, size=s, replace=False)
         S = Z[sel]
@@ -161,34 +152,38 @@ class RAFA(BaseDetector):
         d2 = nrm[:, None] + nrm[None, :] - 2.0 * (S @ S.T)
         d2 = np.maximum(d2, 0.0)
         np.fill_diagonal(d2, np.inf)
-        # Per-row k nearest off-diagonal distances (kNN distribution).
+        # Per-row k nearest off-diagonal distances.
         part = np.argpartition(d2, k, axis=1)[:, :k]
         rows_idx = np.arange(s)[:, None]
         d_knn = d2[rows_idx, part]
-        p_lo = float(np.percentile(d_knn, self.q_lo))
-        p_hi = float(np.percentile(d_knn, self.q_hi))
-        radius = max(p_hi, 1e-9)
-        p = min(max(p_lo / radius, 0.0), 1.0)
-        self._calib = {'radius': radius, 'p': p,
-                       'q_lo': self.q_lo, 'q_hi': self.q_hi,
-                       'n_sample': s}
-        return radius, p
+        radius = max(float(np.percentile(d_knn, 50)), 1e-9)
+        self._calib = {'radius': radius, 'n_sample': s}
+        return radius
 
     # ------------------------------------------------------------------ #
     def _score_windows(self, Z, radius):
-        """Per-window anomaly score in [0, 1]: 1 - (k_in_radius / k).
+        """Per-window anomaly score: relative density deficit.
 
-        For each window, fetch k + 2W + margin neighbours (HNSW recall
-        headroom to survive filtering), drop the row itself and same-series
-        overlaps (|dt| < W), keep the first ``n_neighbors`` genuine
-        neighbours, and count how many lie within the calibrated radius.
+        For each window, fetch enough candidates from HNSW to survive
+        same-series overlap filtering, drop the row itself and overlaps
+        (|dt| < W), then use **all** remaining genuine neighbours:
+
+            density_i = (# genuine neighbours within radius) / n_genuine
+
+        The anomaly score is the relative deficit from the mean density:
+
+            score_i = 1 - (density_i / avg_density)
+
+            score 0   -> density equals the collection average
+            score > 0 -> sparser than average (anomalous)
+            score < 0 -> denser than average (very normal)
         """
         M, W = Z.shape
         k = self.n_neighbors
         k_fetch = max(k, min(k + 2 * W + self.margin, M))
         ids, dists = self._db.query_batch(Z, k_fetch)
         rows = np.arange(M)[:, None]
-        out = np.ones(M, dtype=np.float64)
+        density = np.zeros(M, dtype=np.float64)
         for i in range(M):
             cand = ids[i]
             d = dists[i]
@@ -196,18 +191,19 @@ class RAFA(BaseDetector):
             cand = cand[mask]
             d = d[mask]
             if cand.size == 0:
-                continue
+                continue  # density stays 0 -> max anomaly
             # Genuine neighbours: not self, not a same-series overlap.
             genuine = (cand != i) & (np.abs(cand - rows[i, 0]) >= W)
-            cand = cand[genuine]
             d = d[genuine]
-            if cand.size == 0:
-                # No genuine neighbours at all -> fully sparse -> anomaly.
-                out[i] = 1.0
-                continue
-            d = d[:k]
-            in_radius = (d <= radius).sum()
-            out[i] = 1.0 - in_radius / k
+            if d.size == 0:
+                continue  # density stays 0 -> max anomaly
+            density[i] = (d <= radius).sum() / d.size
+        # Relative score: deficit from mean density.
+        avg = density.mean()
+        if avg < 1e-12:
+            # Degenerate: all densities zero -> uniform anomaly score.
+            return np.ones(M, dtype=np.float64)
+        out = 1.0 - density / avg
         return out
 
     # ------------------------------------------------------------------ #
@@ -230,7 +226,7 @@ class RAFA(BaseDetector):
             self._db = VectorDB(path=self._db_dir)
             self._db.set_collection(name="rafa")
             self._db.ingest(Z)
-            radius, _p = self._calibrate(Z)
+            radius = self._calibrate(Z)
             win_score = self._score_windows(Z, radius)
             # Fold window scores back onto the series timeline (max over
             # overlapping windows), giving one score per timestep.
