@@ -18,7 +18,7 @@ For every window, fetch enough candidates from HNSW to survive
 same-series overlap filtering (``|dt| < W`` excluded), then use **all**
 remaining genuine neighbours:
 
-    density = (# genuine neighbours within radius) / n_genuine
+    density = (# genuine neighbours within radius) / (pi * radius^2)
     score   = max(0, 1 - density / avg_density)   # ReLU: score in [0, 1]
 
     score = 0  -> as dense or denser than the collection average (normal)
@@ -121,8 +121,8 @@ class RAFA(BaseDetector):
         Sample rows, compute the per-row k nearest genuine (off-diagonal,
         non-overlapping: |start_i - start_j| >= W) squared L2 distances,
         and take the 50th percentile of the whole sample. Also computes the
-        average density (mean per-row fraction of genuine neighbours within
-        the radius) used to normalise scores.
+        average density (mean per-row count of genuine neighbours within the
+        radius divided by ``pi * radius**2``) used to normalise scores.
 
         Overlap pairs are excluded so the radius is not deflated by the
         stride-1 near-duplicate windows (same rule as ``_score_windows``).
@@ -165,7 +165,8 @@ class RAFA(BaseDetector):
             if g.size == 0:
                 per_row[r] = np.nan
                 continue
-            per_row[r] = (g <= radius).mean()
+            # density = count of points in the ball / (pi * radius^2)
+            per_row[r] = (g <= radius).sum() / (np.pi * radius ** 2)
             ok_rows += 1
         avg_density = float(np.nanmean(per_row)) if ok_rows else 1.0
         if not np.isfinite(avg_density) or avg_density < 1e-12:
@@ -181,7 +182,7 @@ class RAFA(BaseDetector):
         same-series overlap filtering, drop the row itself and overlaps
         (|dt| < W), then use **all** remaining genuine neighbours:
 
-            density_i = (# genuine neighbours within radius) / n_genuine
+            density_i = (# genuine neighbours within radius) / (pi * radius^2)
 
         The anomaly score is the relative deficit from the mean density:
 
@@ -209,7 +210,7 @@ class RAFA(BaseDetector):
             d = d[genuine]
             if d.size == 0:
                 continue
-            density[i] = (d <= radius).sum() / d.size
+            density[i] = (d <= radius).sum() / (np.pi * radius ** 2)
         if avg_density < 1e-12:
             return np.ones(M, dtype=np.float64)
         out = 1.0 - density / avg_density

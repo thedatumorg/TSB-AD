@@ -1,8 +1,8 @@
 """Tests for the RAFA v3 self-reference sparsity detector.
 
 Covers:
-  1. Score shape/finiteness and upper bound: score = 1 - density/avg
-     with density in [0, 1], so max score <= 1 and min >= 1 - 1/avg.
+  1. Score shape/finiteness and upper bound: score = max(0, 1 - density/avg)
+     so max score <= 1.
   2. Calibration: radius = P50 of the kNN distance sample (checked
      against a brute-force recompute).
   3. Spike detection: a level spike must score above quiet segments.
@@ -41,10 +41,9 @@ def test_scores_shape_and_bounds():
     s = d.decision_scores_
     assert s.shape == (len(x),)
     assert np.isfinite(s).all()
-    # density in [0, 1] => score = 1 - density/avg <= 1; lower bound can
-    # be negative (1 - 1/avg) when windows are denser than average.
+    # density >= 0 => score = max(0, 1 - density/avg) in [0, 1]
     assert s.max() <= 1.0 + 1e-9
-    assert s.min() >= -2.0  # sanity: 1 - 1/avg with avg in (0, 1]
+    assert s.min() >= 0.0  # ReLU clamped
     d.close()
 
 
@@ -88,7 +87,7 @@ def test_calibration_matches_brute_force():
     assert set(cal) == {'radius', 'avg_density', 'n_sample'}
     M = len(x) - W + 1
     assert cal['n_sample'] == min(n_calib, M)
-    assert 0.0 < cal['avg_density'] <= 1.0
+    assert np.isfinite(cal['avg_density']) and cal['avg_density'] > 0.0
 
     d2s = _knn_dist_sample(x, W, k, n_calib)  # squared-L2, same as Chroma
     p50 = float(np.percentile(d2s, 50))
@@ -154,7 +153,7 @@ def _brute_window_scores(x, W, k, radius, avg, margin=20):
     (including self/overlaps), drop non-genuine rows, and use ALL
     remaining genuine neighbours:
 
-        density_i = (# genuine neighbours within radius) / n_genuine
+        density_i = (# genuine neighbours within radius) / (pi * radius^2)
     """
     n = len(x)
     M = n - W + 1
@@ -173,26 +172,36 @@ def _brute_window_scores(x, W, k, radius, avg, margin=20):
         genuine = (cand[i] != i) & (np.abs(cand[i] - i) >= W)
         dd = cdist[i][genuine]
         if dd.size:
-            density[i] = (dd <= radius).sum() / dd.size
-    avg = density.mean()
+            density[i] = (dd <= radius).sum() / (np.pi * radius ** 2)
     if avg < 1e-12:
         return np.ones(M)
-    return np.maximum(1.0 - density / avg, 0.0)
+    exp_win = np.maximum(1.0 - density / avg, 0.0)
+    return exp_win
 
 
 def test_scoring_matches_brute_force():
-    # Strict monotone ramp: every window is unique, so HNSW's top-k_fetch
-    # candidates are the |dt|-closest windows, which brute force matches
-    # exactly (ties at equal |dt| tolerated by a small slack).
+    # Monotone ramp + small noise: after z-scoring, windows are distinct
+    # (a pure linear ramp gives identical z-scored windows), so HNSW's
+    # top-k_fetch candidates match the exact top-k_fetch (ties at equal
+    # |dt| tolerated by a small slack).
     W = 32
     k = 5
-    x = np.linspace(1.0, 500.0, 1200)
+    rng = np.random.default_rng(1)
+    x = np.linspace(1.0, 500.0, 1200) + 0.01 * rng.normal(0, 1, 1200)
     d = RAFA(slidingWindow=W, n_neighbors=k, calib_samples=300).fit(x)
     radius = d._calib['radius']
     expected = _brute_window_scores(x, W, k, radius, d._calib['avg_density'])
+    # Fold window scores onto the timeline (max over overlapping windows),
+    # exactly as RAFA.fit does.
+    n = len(x)
+    M = n - W + 1
+    exp_tl = np.zeros(n)
+    for r in range(M):
+        lo = r
+        hi = min(r + W, n)
+        exp_tl[lo:hi] = np.maximum(exp_tl[lo:hi], expected[r])
     got = d.decision_scores_
-    got_w = got[np.arange(len(x) - W + 1)]
-    diff = np.abs(got_w - expected)
+    diff = np.abs(got - exp_tl)
     assert diff.max() < 0.1, f"max diff {diff.max()}"
     assert diff.mean() < 0.05, f"mean diff {diff.mean()}"
     d.close()
