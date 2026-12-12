@@ -1,0 +1,55 @@
+# TSB-AD Reproduction Skills (learned from MOMENT VUS-PR run)
+
+## Quick reference
+
+- Repo: TSB-AD benchmark for unsupervised TSAD (TheDatumOrg). 11 datasets, 35+ detectors.
+- Leaderboard reference (docs/static/leaderboard/TSB-AD-updated.html): columns = Method | TSB-AD-U | TSB-AD-M | Pretrained.
+  - MOMENT (ZS) = **0.38 mean VUS-PR over TSB-AD-U** (zero-shot, win_size=64). MOMENT (FT) = 0.39 on TSB-AD-M.
+- Python env: use `.venv` at repo root (system python3.12 has no deps).
+  - Setup (already done once; log: /tmp/tsbad_setup.sh):
+    ```
+    python3 -m venv .venv
+    ./.venv/bin/pip install torch --index-url https://download.pytorch.org/whl/cu128
+    ./.venv/bin/pip install -r requirements.txt
+    ./.venv/bin/pip install momentfm --no-deps   # plain install FAILS: pins numpy==1.25.2 (no py3.12 wheel)
+    ```
+  - RTX 5090 (sm_120) needs torch >= 2.7 / cu126+. Verify: `./.venv/bin/python -c "import torch; print(torch.cuda.is_available())"`.
+- Datasets: NOT in git (too large). Download zips:
+  - TSB-AD-U: https://www.thedatum.org/datasets/TSB-AD-U.zip
+  - TSB-AD-M: https://www.thedatum.org/datasets/TSB-AD-M.zip
+  - Extract into `Datasets/` (zip contains `TSB-AD-U/...`). Per-file split lists: `Datasets/File_List/TSB-AD-U-Eva.csv` (350 files = the eval set), `TSB-AD-U-Tuning.csv` (47).
+  - Runner data paths (relative to CWD = `benchmark_exp/`): `--dataset_dir ../Datasets/TSB-AD-U/`, `--file_lsit ../Datasets/File_List/TSB-AD-U-Eva.csv` (349 series).
+  - Actual filenames start with NAB (e.g. `001_NAB_id_1_Facility_tr_1007_1st_2014.csv`); older repo docs mention MSL/SMD ordering — trust the zip.
+
+## Running a single detector (the canonical flow)
+
+```bash
+cd benchmark_exp
+PYTHONPATH=.. nohup ../.venv/bin/python Run_Detector_U.py --AD_Name MOMENT_ZS --save True > /tmp/run.log 2>&1 &
+```
+Gotchas: MUST run from `benchmark_exp/` (paths are relative) AND set `PYTHONPATH` to repo root (else `TSB_AD` import fails). `--save` takes a value (`type=bool`) → use `--save True`. Omitting `--save` still saves scores, just not metrics.
+- Outputs: `eval/score/uni/<AD_Name>/<series>.npy` + `eval/metrics/uni/<AD_Name>.csv` (per-file metrics incl. `VUS-PR`).
+- Hyperparameters are NOT CLI args — they come from `benchmark_exp/HP_list.py`. Key entries:
+  - `MOMENT_ZS: {'win_size': 64}` (matches leaderboard)
+  - `MOMENT_FT: {'win_size': 256}`, `SOMNIA: 16`, etc.
+- Detector code: `TSB_AD/models/MOMENT.py` — `MOMENT_ZS` = zero-shot `AutonLab/MOMENT-1-base` (HF cache, ~230MB download on first run); anomaly score = per-window MSE reconstruction of last timestep. `MOMENT_FT` fine-tunes per dataset (needs labels).
+- Multivariate counterpart: `Run_Detector_M.py` (MOMENT not in that pool — MOMENT is uni-only).
+- Alternative entry point: `TSB_AD/main.py` (in-repo runner, `--model_name MOMENT_ZS --save --hypersearch`); the `benchmark_exp` runners are what the paper's leaderboard numbers use.
+
+## Aggregating results to compare with leaderboard
+
+```python
+import pandas as pd
+df = pd.read_csv('benchmark_exp/eval/metrics/uni/MOMENT_ZS.csv')
+print(df.shape)                       # expect (350, n_metrics) for full TSB-AD-U eval
+print(df['VUS-PR'].mean())           # target ~0.38 for MOMENT (ZS)
+print(df[['Standard-F1','PA-F1','Event-based-F1','AUC-PR']].mean())
+```
+
+## Gotchas
+
+- `pip install TSB_AD` (PyPI) is fine for library use but benchmark_exp runners import the local checkout — keep the repo editable-style (just run from repo root so `TSB_AD` package resolves).
+- MOMENT inference is slow-ish: ~350 series × variable length; allow hours on GPU. Run in background with nohup + log file.
+- Metric detail: `get_metrics()` in `TSB_AD/evaluation/metrics.py` uses oracle threshold (pred=None) for threshold-dependent F1s; VUS-PR/ROC are threshold-free.
+- The `TSB_AD/data` dir in-repo is legacy/old-format; benchmark_exp uses `Datasets/` + `benchmark_exp/data` symlink.
+- If a metric column is all-NaN in a partial CSV, the series likely failed mid-run (e.g. download interrupted) — rerun is idempotent per series only if you delete `eval/score/uni/<AD_Name>/<file>.npy` first (skip logic checks for existing score file).
