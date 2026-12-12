@@ -18,11 +18,11 @@ For every window, fetch enough candidates from HNSW to survive
 same-series overlap filtering (``|dt| < W`` excluded), then use **all**
 remaining genuine neighbours:
 
-    density = (# genuine neighbours within radius) / (pi * radius^2)
-    score   = max(0, 1 - density / avg_density)   # ReLU: score in [0, 1]
+    count   = # genuine neighbours within radius
+    score   = max(0, 1 - count / avg_count)       # ReLU: score in [0, 1]
 
-    score = 0  -> as dense or denser than the collection average (normal)
-    score > 0  -> sparser than the collection average (anomalous)
+    score = 0  -> as many neighbours as the collection average (normal)
+    score > 0  -> fewer neighbours than the collection average (anomalous)
     score = 1  -> no genuine neighbour within radius
 
 ``decision_scores_`` uses the higher-is-more-anomalous convention
@@ -54,8 +54,8 @@ class RAFA(BaseDetector):
     slidingWindow : int
         Window length W (timesteps).
     n_neighbors : int
-        Number of genuine nearest neighbours ``k`` used for the density
-        ratio (default 5).
+        Number of genuine nearest neighbours ``k`` used for calibration
+        (default 5).
     expected_anomaly_rate : float
         Accepted for wrapper/HP compatibility; not used by the P50
         radius calibration.
@@ -116,28 +116,25 @@ class RAFA(BaseDetector):
 
     # ------------------------------------------------------------------ #
     def _calibrate(self, Z, idx):
-        """Calibrate radius as P50 of the kNN distance sample.
+        """Calibrate radius as P50 of the kNN squared-L2 distance sample.
 
         Sample rows, compute the per-row k nearest genuine (off-diagonal,
         non-overlapping: |start_i - start_j| >= W) squared L2 distances,
-        and take the 50th percentile of the whole sample. Also computes the
-        average density (mean per-row count of genuine neighbours within the
-        radius divided by ``pi * radius**2``) used to normalise scores.
+        and take the percentile of the whole sample.
 
         Overlap pairs are excluded so the radius is not deflated by the
         stride-1 near-duplicate windows (same rule as ``_score_windows``).
 
-        Returns ``(radius, avg_density)``.
+        Returns ``radius`` (squared L2). The ``avg_samples_in_radius``
+        baseline is measured over the full ingested collection inside
+        ``_score_windows`` with the exact same query path.
         """
         M = Z.shape[0]
         W = self.slidingWindow
-        # Sample evenly over the whole window set (spacing may be < W; overlap
-        # pairs are filtered per-row below).  A row keeps >= s - 1 - 2W genuine
-        # distances, so require that to cover k neighbours.
         s = min(self.calib_samples, M)
         k = self.n_neighbors
         if s <= 1:
-            self._calib = {'radius': float('inf'), 'avg_density': 1.0, 'n_sample': s}
+            self._calib = {'radius': float('inf'), 'avg_samples_in_radius': 1.0, 'n_sample': s}
             return float('inf'), 1.0
         k_eff = min(k, max(1, s - 1 - 2 * W))
         sel = np.unique(np.linspace(0, M - 1, s).astype(int))
@@ -151,71 +148,116 @@ class RAFA(BaseDetector):
         d_knn = d2[np.arange(s)[:, None], part]
         d_knn = d_knn[np.isfinite(d_knn)]
         if d_knn.size == 0:
-            self._calib = {'radius': float('inf'), 'avg_density': 1.0, 'n_sample': s}
+            self._calib = {'radius': float('inf'), 'avg_samples_in_radius': 1.0, 'n_sample': s}
             return float('inf'), 1.0
-        radius = max(float(np.percentile(d_knn, 50)), 1e-9)
-        # Average density: per-row fraction of genuine neighbours within the
-        # radius, averaged over the sample. Used by ``_score_windows`` to
-        # normalise the per-window density deficit.
-        per_row = np.empty(s)
-        ok_rows = 0
-        for r in range(s):
-            row = d2[r]
-            g = row[np.isfinite(row) & (row > 0)]  # genuine (non-overlap) distances
-            if g.size == 0:
-                per_row[r] = np.nan
-                continue
-            # density = count of points in the ball / (pi * radius^2)
-            per_row[r] = (g <= radius).sum() / (np.pi * radius ** 2)
-            ok_rows += 1
-        avg_density = float(np.nanmean(per_row)) if ok_rows else 1.0
-        if not np.isfinite(avg_density) or avg_density < 1e-12:
-            avg_density = 1.0
-        self._calib = {'radius': radius, 'avg_density': avg_density, 'n_sample': s}
-        return radius, avg_density
+        pct = self.expected_anomaly_rate * 100  # e.g. 0.10 → P10
+        # Snap floating-point noise (duplicates z-scored from different raw
+        # values land at ~1e-14, not exactly 0) to exact zero.
+        eps = 1e-7
+        d_knn[d_knn < eps] = 0.0
+        radius = float(np.percentile(d_knn, pct))
+        # Degenerate case: the percentile lands on zero (duplicate vectors,
+        # e.g. flat sensor segments that z-score to identical rows). Fall
+        # back to the midpoint between the last zero distance and the
+        # first strictly-positive distance in the sorted sample — i.e.
+        # half of the smallest positive distance — so the radius covers
+        # the zero-distance tie cluster but no non-duplicate neighbours.
+        if radius <= 1e-9:
+            pos = d_knn[d_knn > 0]
+            radius = (float(pos[0]) if pos.size > 0 else 2.0) * 0.5
+        radius = max(radius, 1e-9)
+        self._calib = {'radius': radius, 'n_sample': s}
+        return radius
 
     # ------------------------------------------------------------------ #
-    def _score_windows(self, Z, radius, avg_density):
-        """Per-window anomaly score: relative density deficit.
+    def _score_windows(self, Z, radius):
+        """Per-window anomaly score: relative sample-count deficit.
 
         For each window, fetch enough candidates from HNSW to survive
         same-series overlap filtering, drop the row itself and overlaps
-        (|dt| < W), then use **all** remaining genuine neighbours:
+        (|dt| < W), then count **all** remaining genuine neighbours:
 
-            density_i = (# genuine neighbours within radius) / (pi * radius^2)
+            s_in_r_i = # genuine neighbours within radius (squared L2)
 
-        The anomaly score is the relative deficit from the mean density:
+        The anomaly score is the relative deficit from the average count:
 
-            score_i = max(0, 1 - (density_i / avg_density))
+            score_i = max(0, 1 - (s_in_r_i / avg_samples_in_radius))
 
-            score = 0 -> as dense or denser than average (normal)
-            score > 0 -> sparser than average (anomalous)
+            score = 0 -> as many neighbours as the collection average (normal)
+            score > 0 -> fewer neighbours than the collection average (anomalous)
+            score = 1 -> no genuine neighbour within radius
 
         The score range is [0, 1]; higher is more anomalous.
         """
         M, W = Z.shape
         k = self.n_neighbors
-        k_fetch = max(k, min(k + 2 * W + self.margin, M))
-        ids, dists = self._db.query_batch(Z, k_fetch)
-        density = np.zeros(M, dtype=np.float64)
-        for i in range(M):
-            cand = ids[i]
-            d = dists[i]
-            mask = (cand >= 0) & np.isfinite(d)
-            cand = cand[mask]
-            d = d[mask]
-            if cand.size == 0:
-                continue
-            genuine = (cand != i) & (np.abs(cand - i) >= W)
-            d = d[genuine]
-            if d.size == 0:
-                continue
-            density[i] = (d <= radius).sum() / (np.pi * radius ** 2)
-        if avg_density < 1e-12:
+        k_fetch = max(k, min(k + 2 * W + self.margin, M - 1)) if M > 1 else max(k, 1)
+        s_in_r = np.zeros(M, dtype=np.float64)
+        resolved = np.zeros(M, dtype=bool)
+        cur_k = k_fetch
+        while True:
+            todo = np.where(~resolved)[0]
+            if todo.size == 0:
+                break
+            k_max = M - 1 if M > 1 else 1
+            k_cur = min(cur_k, k_max)
+            ids, dists = self._db.query_batch(Z[todo], k_cur)
+            need_more = []
+            for j, i in enumerate(todo):
+                cand = ids[j]
+                d = dists[j]
+                mask = (cand >= 0) & np.isfinite(d)
+                cand = cand[mask]
+                d = d[mask]
+                if cand.size == 0:
+                    resolved[i] = True
+                    continue
+                genuine = (cand != i) & (np.abs(cand - i) >= W)
+                d = d[genuine]
+                if d.size == 0:
+                    resolved[i] = True
+                    continue
+                in_r = d <= radius
+                if in_r.all() and k_cur < k_max:
+                    # top-k truncated: every returned genuine candidate is
+                    # still inside the radius, so the true in-radius count
+                    # is larger than what we fetched. Re-query with a
+                    # bigger k (only for the affected rows).
+                    need_more.append(i)
+                    continue
+                s_in_r[i] = float(in_r.sum())
+                resolved[i] = True
+            if not need_more:
+                break
+            cur_k = min(cur_k * 2, M)
+        # HNSW is approximate: rows whose full top-k fit inside the radius
+        # were still left unresolved (truncated). Resolve them EXACTLY over
+        # the ingested collection, with the very same validity rules as the
+        # HNSW path (exclude self, exclude overlap |i-j| < W, d <= radius).
+        stored = self._db._stored
+        if stored is not None and len(need_more):
+            stored = stored[0]
+            idx = np.asarray(need_more, dtype=np.int64)
+            d2 = (stored ** 2).sum(1)[None, :] + (Z[idx] ** 2).sum(1)[:, None] \
+                 - 2.0 * Z[idx] @ stored.T
+            valid = (idx[:, None] != np.arange(stored.shape[0])[None, :]) \
+                    & (np.abs(idx[:, None] - np.arange(stored.shape[0])[None, :]) >= W)
+            d2 = np.where(valid, np.maximum(d2, 0.0), np.inf)
+            s_in_r[idx] = (d2 <= radius).sum(axis=1).astype(np.float64)
+            need_more.clear()
+        # Baseline: average genuine neighbours within radius over the FULL
+        # ingested collection, measured with this exact same query path
+        # (HNSW fetch + genuine/overlap filter + radius filter). Using the
+        # collection mean (not a separate sampled estimate) keeps calibration
+        # and scoring fully consistent.
+        avg_samples_in_radius = float(s_in_r.mean())
+        self._s_in_r = s_in_r  # expose for diagnostics
+        if avg_samples_in_radius < 1e-12:
             return np.ones(M, dtype=np.float64)
-        out = 1.0 - density / avg_density
+        self._calib['avg_samples_in_radius'] = avg_samples_in_radius
+        out = 1.0 - s_in_r / avg_samples_in_radius
         out = np.where(np.isfinite(out), out, 1.0)
-        return np.maximum(out, 0.0)  # ReLU: denser-than-average -> 0
+        return np.maximum(out, 0.0)
 
     # ------------------------------------------------------------------ #
     def fit(self, X):
@@ -237,8 +279,8 @@ class RAFA(BaseDetector):
             self._db = VectorDB(path=self._db_dir)
             self._db.set_collection(name="rafa")
             self._db.ingest(Z)
-            radius, avg_density = self._calibrate(Z, idx)
-            win_score = self._score_windows(Z, radius, avg_density)
+            radius = self._calibrate(Z, idx)
+            win_score = self._score_windows(Z, radius)
             # Fold window scores back onto the series timeline (max over
             # overlapping windows), giving one score per timestep.
             n = np.asarray(X).reshape(-1).shape[0]

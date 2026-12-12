@@ -1,14 +1,14 @@
 """Tests for the RAFA v3 self-reference sparsity detector.
 
 Covers:
-  1. Score shape/finiteness and upper bound: score = max(0, 1 - density/avg)
+  1. Score shape/finiteness and upper bound: score = max(0, 1 - count/avg)
      so max score <= 1.
-  2. Calibration: radius = P50 of the kNN distance sample (checked
-     against a brute-force recompute).
+  2. Calibration: radius = P50 of the kNN squared-L2 distance sample
+     (checked against a brute-force recompute).
   3. Spike detection: a level spike must score above quiet segments.
   4. Edge cases: n < W must raise; n == W must run and produce finite
      scores.
-  5. Scoring path: per-window density vs. brute force (Chroma/HNSW
+  5. Scoring path: per-window count vs. brute force (Chroma/HNSW
      path), on a small series.
 
 Run with pytest, or standalone:
@@ -41,7 +41,7 @@ def test_scores_shape_and_bounds():
     s = d.decision_scores_
     assert s.shape == (len(x),)
     assert np.isfinite(s).all()
-    # density >= 0 => score = max(0, 1 - density/avg) in [0, 1]
+    # count >= 0 => score = max(0, 1 - count/avg) in [0, 1]
     assert s.max() <= 1.0 + 1e-9
     assert s.min() >= 0.0  # ReLU clamped
     d.close()
@@ -84,14 +84,16 @@ def test_calibration_matches_brute_force():
     x = np.cumsum(rng.normal(0, 1, 3000))
     d = RAFA(slidingWindow=W, n_neighbors=k, calib_samples=n_calib).fit(x)
     cal = d._calib
-    assert set(cal) == {'radius', 'avg_density', 'n_sample'}
+    assert set(cal) == {'radius', 'avg_samples_in_radius', 'n_sample'}
     M = len(x) - W + 1
     assert cal['n_sample'] == min(n_calib, M)
-    assert np.isfinite(cal['avg_density']) and cal['avg_density'] > 0.0
+    assert np.isfinite(cal['avg_samples_in_radius']) and cal['avg_samples_in_radius'] > 0.0
 
     d2s = _knn_dist_sample(x, W, k, n_calib)  # squared-L2, same as Chroma
-    p50 = float(np.percentile(d2s, 50))
-    assert abs(cal['radius'] / p50 - 1.0) < 0.02, (cal['radius'], p50)
+    # radius = P(expected_anomaly_rate*100); default expected_anomaly_rate=0.10 -> P10
+    pct = d.expected_anomaly_rate * 100
+    p = float(np.percentile(d2s, pct))
+    assert abs(cal['radius'] / p - 1.0) < 0.02, (cal['radius'], p)
     d.close()
 
 
@@ -146,14 +148,15 @@ def test_minimum_length_runs():
 # --------------------------------------------------------------------------- #
 # 5. Scoring path vs. brute force
 # --------------------------------------------------------------------------- #
-def _brute_window_scores(x, W, k, radius, avg, margin=20):
-    """Per-window score = max(0, 1 - density/avg), brute force.
+def _brute_window_scores(x, W, k, radius, avg_count, margin=20):
+    """Per-window score = max(0, 1 - count/avg_count), brute force.
 
     Mirrors RAFA._score_windows: fetch the top ``k_fetch`` candidates
-    (including self/overlaps), drop non-genuine rows, and use ALL
-    remaining genuine neighbours:
+    (including self/overlaps), drop non-genuine rows, and count ALL
+    remaining genuine neighbours within radius:
 
-        density_i = (# genuine neighbours within radius) / (pi * radius^2)
+        s_in_r_i  = # genuine neighbours within radius (squared L2)
+        score_i   = max(0, 1 - s_in_r_i / avg_count)
     """
     n = len(x)
     M = n - W + 1
@@ -167,15 +170,15 @@ def _brute_window_scores(x, W, k, radius, avg, margin=20):
     part = np.argpartition(d2, k_fetch, axis=1)[:, :k_fetch]
     cand = part
     cdist = d2[np.arange(M)[:, None], part]
-    density = np.zeros(M)
+    s_in_r = np.zeros(M)
     for i in range(M):
         genuine = (cand[i] != i) & (np.abs(cand[i] - i) >= W)
         dd = cdist[i][genuine]
         if dd.size:
-            density[i] = (dd <= radius).sum() / (np.pi * radius ** 2)
-    if avg < 1e-12:
+            s_in_r[i] = (dd <= radius).sum()
+    if avg_count < 1e-12:
         return np.ones(M)
-    exp_win = np.maximum(1.0 - density / avg, 0.0)
+    exp_win = np.maximum(1.0 - s_in_r / avg_count, 0.0)
     return exp_win
 
 
@@ -190,7 +193,7 @@ def test_scoring_matches_brute_force():
     x = np.linspace(1.0, 500.0, 1200) + 0.01 * rng.normal(0, 1, 1200)
     d = RAFA(slidingWindow=W, n_neighbors=k, calib_samples=300).fit(x)
     radius = d._calib['radius']
-    expected = _brute_window_scores(x, W, k, radius, d._calib['avg_density'])
+    expected = _brute_window_scores(x, W, k, radius, d._calib['avg_samples_in_radius'])
     # Fold window scores onto the timeline (max over overlapping windows),
     # exactly as RAFA.fit does.
     n = len(x)
