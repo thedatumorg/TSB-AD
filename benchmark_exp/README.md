@@ -40,3 +40,25 @@ Add one `Run_Custom_Detector.py`-style file in this folder (see `Run_Custom_Dete
 > 💡 Models are imported lazily inside `model_wrapper.py` (e.g. `from .models.Custom_AD import Custom_AD`), so a heavy or optional dependency only loads when its detector is actually selected.
 
 🪧 **How to contribute your algorithm to TSB-AD**: open a pull request to the `main` branch following the steps above. We will test and evaluate the algorithm and include it in our [leaderboard](https://thedatumorg.github.io/TSB-AD/).
+
+### Evaluate SRSA with six-scale Softplus on TSB-AD-M
+
+SRSA returns a continuous offline anomaly score for every timestamp in a multivariate observation matrix. The frozen feature extractor is the 16,000-step SRSA-256 checkpoint pretrained on synthetic data. The full model has 29,509,059 parameters. Its encoder and anomaly head use 22,413,505 parameters, shared across all six resolutions.
+
+1. For each channel, take the mean of consecutive, non-overlapping blocks of 1, 2, 4, 8, 16 and 32 observations. The last block uses its actual length. Each block is placed at the midpoint of its first and last observation.
+2. Score each resolution in windows of 2,048 **view samples** with stride 512. A shorter view forms a single window. An end-aligned window covers any remaining tail. Compute the median and interquartile range (IQR) per channel **within each window**. Center by the median, divide by `max(0.001, IQR / 1.349)` when the IQR is at least 0.001 (otherwise divide by one), then clip to [−30, 30].
+3. Average the frozen model's overlapping **logits** at each view sample. Linearly interpolate the resulting logits to the original integer time grid and extend the nearest endpoint value outside the sampled centers. Apply Softplus to each aligned logit, then take the arithmetic mean over the six scales. In NumPy the final operation is `np.logaddexp(0., aligned_logits).mean(axis=0)` for logits shaped `[6, time]`. Higher scores indicate stronger evidence of an anomaly.
+
+All files use the same scales, window, stride and readout. The detector receives observations only through the unsupervised dispatcher. Window normalization and centered interpolation use observations on both sides of a timestamp, so this is retrospective scoring. Labels enter the benchmark evaluator after inference.
+
+From the repository root with the multivariate CSVs under `Datasets/TSB-AD-M/`, run
+
+```bash
+pip install -e '.[srsa]'
+mkdir -p eval/srsa-six-softplus/metrics
+python benchmark_exp/Run_Detector_M.py --AD_Name SRSA --dataset_dir Datasets/TSB-AD-M --file_lsit Datasets/File_List/TSB-AD-M-Eva.csv --score_dir eval/srsa-six-softplus/scores --save_dir eval/srsa-six-softplus/metrics --save True
+```
+
+Use a fresh score directory for a full run. The upstream runner skips existing score files. The detector downloads the [pinned inference weights](https://huggingface.co/ayumurephael/SRSA-256-step16000/resolve/ae5837d89e66a0e1d1acc34e2209f7302ab606cf/srsa-256-step16000.pt) on first use and verifies SHA-256 `7349e86b9149233ec79e866035c85e32c636153a00181fe5634f934fb174f7aa`. To use a local copy, set `TSB_AD_SRSA_WEIGHTS` to its path. The reference evaluation used NVIDIA A100 GPUs with BF16 matrix products and FP32 residual states. CPU inference uses FP32.
+
+The [180 per-file results](leaderboard_results/Multi_SRSA.csv) cover 19,588,816 scored timestamps. The file-macro mean VUS-PR is **0.47313211 (47.3132%)**.
