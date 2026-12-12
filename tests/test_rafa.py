@@ -64,15 +64,17 @@ def _knn_dist_sample(x, W, k, n_calib, seed=0):
     rows = [X[i:i + W] for i in range(M)]
     Z = np.stack([r if r.std() < 1e-12 else (r - r.mean()) / r.std()
                   for r in rows])
-    s = min(n_calib, M // W if M >= W else 0, M)
+    s = min(n_calib, M)
+    k_eff = min(k, max(1, s - 1 - 2 * W))
     sel = np.unique(np.linspace(0, M - 1, s).astype(int))
+    s = sel.size
     S = Z[sel]
     sq = (S ** 2).sum(axis=1)
     d2 = np.maximum(sq[:, None] + sq[None, :] - 2.0 * (S @ S.T), 0.0)
     overlap = np.abs(sel[:, None] - sel[None, :]) < W  # diagonal + near-duplicates
     d2[overlap] = np.inf
-    part = np.argpartition(d2, k, axis=1)[:, :k]
-    return d2[np.arange(len(sel))[:, None], part]
+    part = np.argpartition(d2, k_eff, axis=1)[:, :k_eff]
+    return d2[np.arange(s)[:, None], part]
 
 
 def test_calibration_matches_brute_force():
@@ -85,7 +87,7 @@ def test_calibration_matches_brute_force():
     cal = d._calib
     assert set(cal) == {'radius', 'avg_density', 'n_sample'}
     M = len(x) - W + 1
-    assert cal['n_sample'] == min(n_calib, M // W, M)  # spaced-sampling cap
+    assert cal['n_sample'] == min(n_calib, M)
     assert 0.0 < cal['avg_density'] <= 1.0
 
     d2s = _knn_dist_sample(x, W, k, n_calib)  # squared-L2, same as Chroma
@@ -145,8 +147,8 @@ def test_minimum_length_runs():
 # --------------------------------------------------------------------------- #
 # 5. Scoring path vs. brute force
 # --------------------------------------------------------------------------- #
-def _brute_window_scores(x, W, k, radius, margin=20):
-    """Per-window score = 1 - density/avg, brute force.
+def _brute_window_scores(x, W, k, radius, avg, margin=20):
+    """Per-window score = max(0, 1 - density/avg), brute force.
 
     Mirrors RAFA._score_windows: fetch the top ``k_fetch`` candidates
     (including self/overlaps), drop non-genuine rows, and use ALL
@@ -175,7 +177,7 @@ def _brute_window_scores(x, W, k, radius, margin=20):
     avg = density.mean()
     if avg < 1e-12:
         return np.ones(M)
-    return 1.0 - density / avg
+    return np.maximum(1.0 - density / avg, 0.0)
 
 
 def test_scoring_matches_brute_force():
@@ -187,7 +189,7 @@ def test_scoring_matches_brute_force():
     x = np.linspace(1.0, 500.0, 1200)
     d = RAFA(slidingWindow=W, n_neighbors=k, calib_samples=300).fit(x)
     radius = d._calib['radius']
-    expected = _brute_window_scores(x, W, k, radius)
+    expected = _brute_window_scores(x, W, k, radius, d._calib['avg_density'])
     got = d.decision_scores_
     got_w = got[np.arange(len(x) - W + 1)]
     diff = np.abs(got_w - expected)

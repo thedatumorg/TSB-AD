@@ -19,10 +19,10 @@ same-series overlap filtering (``|dt| < W`` excluded), then use **all**
 remaining genuine neighbours:
 
     density = (# genuine neighbours within radius) / n_genuine
-    score   = 1 - (density / avg_density)
+    score   = max(0, 1 - density / avg_density)   # ReLU: score in [0, 1]
 
-    score <= 0 -> denser than the collection average (very normal)
-    score  > 0 -> sparser than the collection average (anomalous)
+    score = 0  -> as dense or denser than the collection average (normal)
+    score > 0  -> sparser than the collection average (anomalous)
     score = 1  -> no genuine neighbour within radius
 
 ``decision_scores_`` uses the higher-is-more-anomalous convention
@@ -131,20 +131,23 @@ class RAFA(BaseDetector):
         """
         M = Z.shape[0]
         W = self.slidingWindow
-        # Cap s so evenly spaced picks stay >= W apart; then every sampled row
-        # keeps genuine (non-overlap) partners after filtering.
-        s = min(self.calib_samples, M // W if M >= W else 0, M)
+        # Sample evenly over the whole window set (spacing may be < W; overlap
+        # pairs are filtered per-row below).  A row keeps >= s - 1 - 2W genuine
+        # distances, so require that to cover k neighbours.
+        s = min(self.calib_samples, M)
         k = self.n_neighbors
-        if s <= k:
+        if s <= 1:
             self._calib = {'radius': float('inf'), 'avg_density': 1.0, 'n_sample': s}
             return float('inf'), 1.0
+        k_eff = min(k, max(1, s - 1 - 2 * W))
         sel = np.unique(np.linspace(0, M - 1, s).astype(int))
+        s = sel.size
         S = Z[sel]
         nrm = (S ** 2).sum(axis=1)
         d2 = np.maximum(nrm[:, None] + nrm[None, :] - 2.0 * (S @ S.T), 0.0)
         overlap = np.abs(idx[sel][:, None] - idx[sel][None, :]) < self.slidingWindow
         d2[overlap] = np.inf  # diagonal + same-window near-duplicates
-        part = np.argpartition(d2, k, axis=1)[:, :k]
+        part = np.argpartition(d2, k_eff, axis=1)[:, :k_eff]
         d_knn = d2[np.arange(s)[:, None], part]
         d_knn = d_knn[np.isfinite(d_knn)]
         if d_knn.size == 0:
@@ -182,12 +185,12 @@ class RAFA(BaseDetector):
 
         The anomaly score is the relative deficit from the mean density:
 
-            score_i = 1 - (density_i / avg_density)
+            score_i = max(0, 1 - (density_i / avg_density))
 
-            score <= 0 -> denser than average (very normal)
-            score  > 0 -> sparser than average (anomalous)
+            score = 0 -> as dense or denser than average (normal)
+            score > 0 -> sparser than average (anomalous)
 
-        The score range is [1 - 1/avg, 1]; higher is more anomalous.
+        The score range is [0, 1]; higher is more anomalous.
         """
         M, W = Z.shape
         k = self.n_neighbors
@@ -211,7 +214,7 @@ class RAFA(BaseDetector):
             return np.ones(M, dtype=np.float64)
         out = 1.0 - density / avg_density
         out = np.where(np.isfinite(out), out, 1.0)
-        return out
+        return np.maximum(out, 0.0)  # ReLU: denser-than-average -> 0
 
     # ------------------------------------------------------------------ #
     def fit(self, X):
