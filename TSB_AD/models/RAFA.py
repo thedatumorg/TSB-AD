@@ -8,30 +8,27 @@ Calibration (fit time)
 ----------------------
 1. Sample ``calib_samples`` (<= 1000) rows from the collection.
 2. Compute the full pairwise distance matrix on the sample.
-3. ``radius = median`` of those distances (the 50th percentile — the
-   "typical neighbour" scale), and ``p = 0.5``.
+3. Take the ``q_lo`` / ``q_hi`` percentiles of those distances, where the
+   percentiles are derived from the expected anomaly rate (not hardcoded):
+   ``q_lo = clip(100 * rate, 1, 50)``, ``q_hi = 100 - q_lo``.
+4. ``radius = P(q_hi)`` and ``p = P(q_lo) / P(q_hi)`` (calibrated, not
+   a hyperparameter).
 
 Scoring
 -------
 For every window, fetch its ``n_neighbors`` nearest genuine neighbours
-(same-series overlap ``|dt| < W`` excluded) and compute the *within-radius
-proportion*
+(same-series overlap ``|dt| < W`` excluded) and set
 
     density = (# neighbours within radius) / n_neighbors        in [0, 1]
+    score   = 1 - density
 
-At fit time the "normal sparsity" level ``p0`` is the mean of that
-proportion over up to ``calib_samples`` (<= 1000) calibration windows.
-The anomaly score is then normalised against ``p0``:
+    density 0  ->  all neighbours outside the radius  ->  anomaly
+    density 1  ->  dense lookalikes inside the radius ->  normal
 
-    score = clip(1 - density / p0, 0, 1)
-
-    density == 0   ->  no neighbours inside the radius   ->  anomaly (1)
-    density == p0  ->  as sparse/dense as a normal window ->  normal (0)
-    in between     ->  linear in between
-
-Denser-than-mean windows (density > p0) clamp to 0 (normal).
-``decision_scores_`` uses the higher-is-more-anomalous convention expected
-by the benchmark metrics.
+``decision_scores_`` uses the higher-is-more-anomalous convention
+(expected by the benchmark metrics), so ``score = 1 - density``.
+The binary cut is ``score > 1 - p`` (equivalently ``density < p``),
+replacing the default contamination-percentile threshold.
 
 Notes
 -----
@@ -58,10 +55,13 @@ class RAFA(BaseDetector):
     ----------
     slidingWindow : int
         Window length W (timesteps).
+    n_neighbors : int
+        Number of genuine nearest neighbours ``k`` used for the density
+        ratio (default 5).
     expected_anomaly_rate : float
-        Expected fraction of anomalous windows; stored as calibration
-        metadata (``q_lo``/``q_hi``) for provenance.  The radius itself
-        is the median of the calibration distances (see Notes).
+        Expected fraction of anomalous windows.  Drives the calibration
+        percentiles ``q_lo = clip(100*rate, 1, 50)`` and
+        ``q_hi = 100 - q_lo`` (e.g. rate=0.05 -> 5/95).
     calib_samples : int
         Maximum number of rows sampled for the pairwise-distance
         calibration (default 1000; the whole collection is used if it is
@@ -74,13 +74,12 @@ class RAFA(BaseDetector):
         percentile.
     """
 
-    n_neighbors = 5
-
-    def __init__(self, slidingWindow=64,
+    def __init__(self, slidingWindow=64, n_neighbors=5,
                  expected_anomaly_rate=0.05, calib_samples=1000,
                  margin=20, n_jobs=1, contamination=0.1):
         super().__init__(contamination=contamination)
         self.slidingWindow = int(slidingWindow)
+        self.n_neighbors = int(n_neighbors)
         self.expected_anomaly_rate = float(expected_anomaly_rate)
         self.calib_samples = int(calib_samples)
         self.margin = int(margin)
@@ -91,7 +90,6 @@ class RAFA(BaseDetector):
         self._db_dir = None
         self._db = None
         self._calib = None
-        self.p0 = None  # normal sparsity level (mean within-radius proportion)
         self.decision_scores_ = None
 
     # ------------------------------------------------------------------ #
@@ -101,16 +99,6 @@ class RAFA(BaseDetector):
         Returns (M, W). Raises ValueError if X is shorter than W.
         """
         X = np.asarray(X, dtype=np.float64).reshape(-1)
-        # Sanitize non-finite values (NAB series can contain NaN/inf):
-        # linearly interpolate interior gaps, edge-fill the rest.
-        if not np.all(np.isfinite(X)):
-            X = np.where(np.isfinite(X), X, np.nan)
-            idx_all = np.arange(X.size)
-            good = np.isfinite(X)
-            if good.any():
-                X[~good] = np.interp(idx_all[~good], idx_all[good], X[good])
-            else:
-                X = np.zeros_like(X)
         n = X.shape[0]
         W = self.slidingWindow
         if n < W:
@@ -135,7 +123,7 @@ class RAFA(BaseDetector):
 
     # ------------------------------------------------------------------ #
     def _calibrate(self, Z):
-        """Calibrate the radius on the *neighbourhood (kNN) distance*
+        """Calibrate radius and p on the *neighbourhood (kNN) distance*
         distribution.
 
         1. Sample ``calib_samples`` (<= 1000) rows from the collection
@@ -144,7 +132,8 @@ class RAFA(BaseDetector):
            diagonal; take each row's ``k`` smallest off-diagonal
            distances -> the kNN distance sample (~ s*k values, i.e.
            ~1 million distances for s=1000, k=1000-scale samples).
-        3. ``radius = P50`` (median) of *that* distribution.
+        3. ``p_lo = P(q_lo)``, ``p_hi = P(q_hi)`` of *that* distribution.
+        4. ``radius = p_hi`` and ``p = p_lo / radius``.
 
         Calibrating on the kNN scale (not the raw all-pairs scale) is
         what makes the scoring threshold meaningful: scoring counts how
@@ -160,10 +149,10 @@ class RAFA(BaseDetector):
             # meaningful radius. radius=inf lets any finite neighbour
             # count as in-radius; windows with no genuine neighbours
             # still score as anomalies.
-            self._calib = {'radius': float('inf'),
+            self._calib = {'radius': float('inf'), 'p': 0.0,
                            'q_lo': self.q_lo, 'q_hi': self.q_hi,
                            'n_sample': s}
-            return float('inf')
+            return float('inf'), 0.0
         rng = np.random.default_rng(0)
         sel = rng.choice(M, size=s, replace=False)
         S = Z[sel]
@@ -176,22 +165,18 @@ class RAFA(BaseDetector):
         part = np.argpartition(d2, k, axis=1)[:, :k]
         rows_idx = np.arange(s)[:, None]
         d_knn = d2[rows_idx, part]
-        # Radius = median of the calibration distances (not a rate-derived
-        # percentile): the 50th percentile is the natural "typical
-        # neighbour" scale, so windows with more than half their k
-        # neighbours closer than a typical neighbour read as dense/normal.
-        radius = max(float(np.percentile(d_knn, 50.0)), 1e-9)
-        self._calib = {'radius': radius,
-                       'radius_quantile': 50.0,
+        p_lo = float(np.percentile(d_knn, self.q_lo))
+        p_hi = float(np.percentile(d_knn, self.q_hi))
+        radius = max(p_hi, 1e-9)
+        p = min(max(p_lo / radius, 0.0), 1.0)
+        self._calib = {'radius': radius, 'p': p,
                        'q_lo': self.q_lo, 'q_hi': self.q_hi,
                        'n_sample': s}
-        return radius
+        return radius, p
 
     # ------------------------------------------------------------------ #
-    def _density_windows(self, Z, radius):
-        """Per-window within-radius proportion (density) in [0, 1]:
-        density[i] = (# genuine neighbours within radius) / k_used,
-        where k_used = min(n_neighbors, #genuine neighbours available).
+    def _score_windows(self, Z, radius):
+        """Per-window anomaly score in [0, 1]: 1 - (k_in_radius / k).
 
         For each window, fetch k + 2W + margin neighbours (HNSW recall
         headroom to survive filtering), drop the row itself and same-series
@@ -203,7 +188,7 @@ class RAFA(BaseDetector):
         k_fetch = max(k, min(k + 2 * W + self.margin, M))
         ids, dists = self._db.query_batch(Z, k_fetch)
         rows = np.arange(M)[:, None]
-        out = np.zeros(M, dtype=np.float64)
+        out = np.ones(M, dtype=np.float64)
         for i in range(M):
             cand = ids[i]
             d = dists[i]
@@ -217,17 +202,12 @@ class RAFA(BaseDetector):
             cand = cand[genuine]
             d = d[genuine]
             if cand.size == 0:
-                # No genuine neighbours at all -> fully sparse -> density 0.
-                out[i] = 0.0
+                # No genuine neighbours at all -> fully sparse -> anomaly.
+                out[i] = 1.0
                 continue
-            # k_used: the actual number of genuine neighbours available
-            # (capped at k).  Normalising by k_used -- not the fixed k --
-            # keeps the density a true within-radius proportion even when
-            # fewer than k genuine neighbours exist.
-            k_used = min(k, d.size)
-            d = d[:k_used]
+            d = d[:k]
             in_radius = (d <= radius).sum()
-            out[i] = in_radius / k_used
+            out[i] = 1.0 - in_radius / k
         return out
 
     # ------------------------------------------------------------------ #
@@ -250,19 +230,8 @@ class RAFA(BaseDetector):
             self._db = VectorDB(path=self._db_dir)
             self._db.set_collection(name="rafa")
             self._db.ingest(Z)
-            radius = self._calibrate(Z)
-            density = self._density_windows(Z, radius)
-            # p0: "normal sparsity" level = mean within-radius proportion over
-            # up to calib_samples (<= 1000) calibration windows.
-            M = Z.shape[0]
-            s = min(self.calib_samples, M)
-            rng = np.random.default_rng(0)
-            sel = rng.choice(M, size=s, replace=False)
-            p0 = float(np.mean(density[sel]))
-            self.p0 = max(p0, 1e-9)
-            # score: density == p0 -> 0 (normal); density == 0 -> 1 (anomaly);
-            # denser-than-mean windows clamp to 0. Linear in between.
-            win_score = np.clip(1.0 - density / self.p0, 0.0, 1.0)
+            radius, _p = self._calibrate(Z)
+            win_score = self._score_windows(Z, radius)
             # Fold window scores back onto the series timeline (max over
             # overlapping windows), giving one score per timestep.
             n = np.asarray(X).reshape(-1).shape[0]
