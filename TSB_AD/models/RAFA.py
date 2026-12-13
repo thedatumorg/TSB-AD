@@ -118,9 +118,11 @@ class RAFA(BaseDetector):
     def _calibrate(self, Z, idx):
         """Calibrate radius as P50 of the kNN squared-L2 distance sample.
 
-        Sample rows, compute the per-row k nearest genuine (off-diagonal,
-        non-overlapping: |start_i - start_j| >= W) squared L2 distances,
-        and take the percentile of the whole sample.
+        Rows are sampled on a stride-``W`` grid so every pair of sampled
+        rows is at least one window apart. Per sampled row, compute the
+        k nearest genuine (off-diagonal, non-overlapping:
+        |start_i - start_j| >= W) squared L2 distances and take the
+        percentile of the whole sample.
 
         Overlap pairs are excluded so the radius is not deflated by the
         stride-1 near-duplicate windows (same rule as ``_score_windows``).
@@ -136,9 +138,18 @@ class RAFA(BaseDetector):
         if s <= 1:
             self._calib = {'radius': float('inf'), 'avg_samples_in_radius': 1.0, 'n_sample': s}
             return float('inf'), 1.0
-        k_eff = min(k, max(1, s - 1 - 2 * W))
-        sel = np.unique(np.linspace(0, M - 1, s).astype(int))
+        # Sample on the stride-W grid {0, W, 2W, ...}: distinct grid points
+        # are exactly W apart, so every pair of sampled rows is at least
+        # one window apart (a linspace over [0, M) can land two samples
+        # < W apart, double-counting the same neighbourhood).
+        grid = np.arange(0, M, W)
+        if grid.size <= s:
+            sel = grid
+        else:
+            sel = grid[np.unique(np.linspace(0, grid.size - 1, s).astype(int))]
         s = sel.size
+        # No overlap pairs beyond the diagonal remain on a stride-W grid.
+        k_eff = min(k, s - 1)
         S = Z[sel]
         nrm = (S ** 2).sum(axis=1)
         d2 = np.maximum(nrm[:, None] + nrm[None, :] - 2.0 * (S @ S.T), 0.0)

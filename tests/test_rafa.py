@@ -64,9 +64,13 @@ def _knn_dist_sample(x, W, k, n_calib, seed=0):
     Z = np.stack([r if r.std() < 1e-12 else (r - r.mean()) / r.std()
                   for r in rows])
     s = min(n_calib, M)
-    k_eff = min(k, max(1, s - 1 - 2 * W))
-    sel = np.unique(np.linspace(0, M - 1, s).astype(int))
+    grid = np.arange(0, M, W)
+    if grid.size <= s:
+        sel = grid
+    else:
+        sel = grid[np.unique(np.linspace(0, grid.size - 1, s).astype(int))]
     s = sel.size
+    k_eff = min(k, s - 1)
     S = Z[sel]
     sq = (S ** 2).sum(axis=1)
     d2 = np.maximum(sq[:, None] + sq[None, :] - 2.0 * (S @ S.T), 0.0)
@@ -86,7 +90,8 @@ def test_calibration_matches_brute_force():
     cal = d._calib
     assert set(cal) == {'radius', 'avg_samples_in_radius', 'n_sample'}
     M = len(x) - W + 1
-    assert cal['n_sample'] == min(n_calib, M)
+    # stride-W grid caps the sample count at ceil(M / W)
+    assert cal['n_sample'] == min(n_calib, M, (M + W - 1) // W)
     assert np.isfinite(cal['avg_samples_in_radius']) and cal['avg_samples_in_radius'] > 0.0
 
     d2s = _knn_dist_sample(x, W, k, n_calib)  # squared-L2, same as Chroma
