@@ -23,6 +23,7 @@ Datasets/TSB-AD-M/
 benchmark_exp/eval/score/
 eval_results/scores/
 benchmark_exp/eval/db/
+vectorDatabase/
 eval_results_v2/
 eval_results_v3/
 *.log

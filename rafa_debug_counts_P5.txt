@@ -1,0 +1,42 @@
+==============================================================================
+RAFA debug — in-radius neighbour counts on one HARD series
+==============================================================================
+Series file        : 117_WSD_id_89_WebService_tr_3251_1st_3351.csv
+Series path        : /home/jpvilla1990/TSB-AD/Datasets/TSB-AD-U/117_WSD_id_89_WebService_tr_3251_1st_3351.csv
+Series length n    : 16376 timesteps
+Ground-truth       : anomaly timesteps = 3 (span 3351..3353, rate 0.00018) | normal timesteps = 16373
+HP                 : W=64, k=100, calib_samples=1000, margin=20, expected_anomaly_rate=0.05
+Windows M          : 16313 (stride 1)
+
+--- CALIBRATION ---
+radius (squared L2, P5 of kNN sample) : 49.5540
+AVG COUNT (avg_samples_in_radius, full collection) : 81.9704
+
+--- WINDOW COUNTS (label-based) ---
+TOTAL windows      : 16313
+ANOMALY windows    : 66   (overlap >=1 ground-truth anomaly)
+NORMAL windows     : 16247   (fully clean)
+
+--- WINDOW COUNTS (detector-scored) ---
+scored ANOMALOUS (score > 0) : 14530
+scored NORMAL  (score == 0)  : 1783
+
+--- IN-RADIUS COUNT BY CLASS ---
+ANOMALY windows  : n=    66  in-radius count mean=    0.00  median=   0.00  min=    0  max=    0  zero-count=66  | score mean=1.0000
+NORMAL  windows  : n= 16247  in-radius count mean=   82.30  median=   0.00  min=    0  max= 1490  zero-count=11410  | score mean=0.8659
+
+--- SEPARATION ---
+count gap (normal_mean - anom_mean) : 82.3034
+anomalous windows with count >= collection avg: 0 / 66
+normal    windows with count >= collection avg: 1783 / 16247
+
+fit() wall time    : 17.0s
+==============================================================================
+--- BENCHMARK METRICS (oracle threshold, same as runner) ---
+VUS-PR            : 0.000361
+AUC-PR            : 0.000199
+AUC-ROC           : 0.540402
+Standard-F1       : 0.000399
+PA-F1             : 0.000399
+Event-based-F1    : 0.000399
+==============================================================================
