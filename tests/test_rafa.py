@@ -178,7 +178,18 @@ def _brute_window_scores(x, W, k, radius, avg_count, margin=20):
     s_in_r = np.zeros(M)
     for i in range(M):
         genuine = (cand[i] != i) & (np.abs(cand[i] - i) >= W)
+        cc = cand[i][genuine]
         dd = cdist[i][genuine]
+        # mutual dedup (mirrors RAFA._mutual_dedup): keep only candidates
+        # >= W apart from each other, nearest first
+        if cc.size > 1:
+            order = np.argsort(dd, kind="stable")
+            cc, dd = cc[order], dd[order]
+            keep = np.zeros(cc.size, dtype=bool)
+            for j in range(cc.size):
+                keep[j] = (not np.any(keep[:j])) or np.all(
+                    np.abs(cc[j] - cc[:j][keep[:j]]) >= W)
+            cc, dd = cc[keep], dd[keep]
         if dd.size:
             s_in_r[i] = (dd <= radius).sum()
     if avg_count < 1e-12:

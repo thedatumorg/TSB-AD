@@ -181,6 +181,31 @@ class RAFA(BaseDetector):
         return radius
 
     # ------------------------------------------------------------------ #
+    @staticmethod
+    def _mutual_dedup(cand, d, W):
+        """Keep a mutually W-separated subset of candidate rows.
+
+        The genuine filter only ensures each candidate is >= W away from
+        the *query* row; it does NOT separate candidates from each other.
+        Sustained anomaly segments return many mutually near-duplicate
+        neighbours (< W apart), which would be counted as repeated noise.
+        Greedy keep: sort by distance, accept a candidate only if it is
+        >= W away from every already-accepted one.
+        """
+        n = cand.size
+        if n <= 1:
+            return cand, d
+        order = np.argsort(d, kind="stable")
+        c = cand[order]
+        dd = d[order]
+        close = np.abs(c[:, None] - c[None, :]) < W
+        keep_idx = []
+        for j in range(n):
+            if not keep_idx or not close[j, keep_idx].any():
+                keep_idx.append(j)
+        keep_idx = np.asarray(keep_idx, dtype=np.intp)
+        return c[keep_idx], dd[keep_idx]
+
     def _score_windows(self, Z, radius):
         """Per-window anomaly score: relative sample-count deficit.
 
@@ -224,10 +249,12 @@ class RAFA(BaseDetector):
                     resolved[i] = True
                     continue
                 genuine = (cand != i) & (np.abs(cand - i) >= W)
+                cand = cand[genuine]
                 d = d[genuine]
                 if d.size == 0:
                     resolved[i] = True
                     continue
+                cand, d = self._mutual_dedup(cand, d, W)
                 in_r = d <= radius
                 if in_r.all() and k_cur < k_max:
                     # top-k truncated: every returned genuine candidate is
