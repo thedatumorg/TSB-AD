@@ -87,29 +87,48 @@ class RAFA(BaseDetector):
         self.decision_scores_ = None
 
     # ------------------------------------------------------------------ #
-    def _window_and_zscore(self, X):
-        """Stride-1 windows of length W, each row z-scored.
+    @staticmethod
+    def _effective_window(length, max_window, k, min_window):
+        """Shrink the window (and, if needed, widen the stride) so a series
+        of `length` yields enough windows for kNN. Returns (window, stride),
+        or None if too short.
 
-        Returns (M, W). Raises ValueError if X is shorter than W.
+        Same convention as benchmark_exp/Run_CHARM.py so the window layout is
+        fair across detectors.
+        """
+        if length < min_window:
+            return None
+        min_windows = max(2 * k, 10)
+        ws = min(max_window, length - (min_windows - 1))
+        if ws >= min_window:
+            return ws, 1
+        ws = min(max_window, length)
+        if length - ws + 1 >= min_windows:
+            return ws, max(1, (length - ws) // (min_windows - 1))
+        return ws, 1
+
+    def _window_and_zscore(self, X):
+        """Stride-1 windows (window size from ``_effective_window``), each row
+        z-scored. Returns (Z, idx) where Z has shape (M, ws) and idx =
+        np.arange(M) (window start-time IDs).
         """
         X = np.asarray(X, dtype=np.float64).reshape(-1)
         n = X.shape[0]
-        W = self.slidingWindow
-        if n < W:
+        max_window = self.slidingWindow
+        min_window = min(max_window, max(16, n // 4))  # CHARM-equivalent guard
+        fit = self._effective_window(n, max_window, self.n_neighbors, min_window)
+        if fit is None:
             raise ValueError(
-                f"series length {n} is shorter than slidingWindow {W}")
-        M = n - W + 1
-        if M > 250_000:
-            # Cap memory: stride = ceil((n - W + 1) / 250_000)
-            stride = (M + 249_999) // 250_000
-            idx = np.arange(0, M, stride)
-            M = idx.size
-        else:
-            stride = 1
+                f"series length {n} is too short for RAFA windowing")
+        ws, stride = fit
+        M = (n - ws) // stride + 1
+        if stride == 1:
             idx = np.arange(M)
-        rows = [X[i:i + W] for i in idx]
-        Z = np.empty((M, W), dtype=np.float64)
-        for r, row in enumerate(rows):
+        else:
+            idx = np.arange(0, M * stride, stride)
+        Z = np.empty((M, ws), dtype=np.float64)
+        for r, i in enumerate(idx):
+            row = X[i:i + ws]
             mu = row.mean()
             sd = row.std()
             Z[r] = row if sd < 1e-12 else (row - mu) / sd
