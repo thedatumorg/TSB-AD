@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import shutil
 import tempfile
+from bisect import bisect_left as _bisect_left, insort as _bisect_insert
 
 import numpy as np
 
@@ -191,6 +192,10 @@ class RAFA(BaseDetector):
         neighbours (< W apart), which would be counted as repeated noise.
         Greedy keep: sort by distance, accept a candidate only if it is
         >= W away from every already-accepted one.
+
+        O(n log n): after sorting by distance, use a sorted list of
+        accepted positions and binary-search for any accepted position
+        within [cand-W+1, cand+W-1].
         """
         n = cand.size
         if n <= 1:
@@ -198,13 +203,20 @@ class RAFA(BaseDetector):
         order = np.argsort(d, kind="stable")
         c = cand[order]
         dd = d[order]
-        close = np.abs(c[:, None] - c[None, :]) < W
-        keep_idx = []
+        # Greedy with sorted-list membership check
+        kept_c = []  # accepted candidate values (sorted insert)
+        keep_mask = np.zeros(n, dtype=bool)
         for j in range(n):
-            if not keep_idx or not close[j, keep_idx].any():
-                keep_idx.append(j)
-        keep_idx = np.asarray(keep_idx, dtype=np.intp)
-        return c[keep_idx], dd[keep_idx]
+            val = c[j]
+            lo = val - W + 1
+            hi = val + W - 1
+            # Binary search in kept_c for any value in [lo, hi]
+            pos = _bisect_left(kept_c, lo)
+            if pos < len(kept_c) and kept_c[pos] <= hi:
+                continue  # conflict with an already-kept candidate
+            keep_mask[j] = True
+            _bisect_insert(kept_c, val)
+        return c[keep_mask], dd[keep_mask]
 
     def _score_windows(self, Z, radius):
         """Per-window anomaly score: relative sample-count deficit.
@@ -276,12 +288,19 @@ class RAFA(BaseDetector):
         if stored is not None and len(need_more):
             stored = stored[0]
             idx = np.asarray(need_more, dtype=np.int64)
-            d2 = (stored ** 2).sum(1)[None, :] + (Z[idx] ** 2).sum(1)[:, None] \
-                 - 2.0 * Z[idx] @ stored.T
-            valid = (idx[:, None] != np.arange(stored.shape[0])[None, :]) \
-                    & (np.abs(idx[:, None] - np.arange(stored.shape[0])[None, :]) >= W)
-            d2 = np.where(valid, np.maximum(d2, 0.0), np.inf)
-            s_in_r[idx] = (d2 <= radius).sum(axis=1).astype(np.float64)
+            n_rows = stored.shape[0]
+            sq_stored = (stored ** 2).sum(1)  # (n_rows,)
+            # Chunk to avoid O(N*M) memory blowup on large collections
+            chunk_size = max(200, min(4000, 4_000_000 // max(n_rows, 1)))
+            for start in range(0, len(idx), chunk_size):
+                c = idx[start:start + chunk_size]
+                d2 = (sq_stored[None, :] + (Z[c] ** 2).sum(1)[:, None]
+                      - 2.0 * (Z[c] @ stored.T))
+                ar = np.arange(n_rows)[None, :]
+                valid = (c[:, None] != ar) & (np.abs(c[:, None] - ar) >= W)
+                d2 = np.where(valid, np.maximum(d2, 0.0), np.inf)
+                s_in_r[c] = (d2 <= radius).sum(axis=1).astype(np.float64)
+                del d2
             need_more.clear()
         # Baseline: average genuine neighbours within radius over the FULL
         # ingested collection, measured with this exact same query path
@@ -323,10 +342,20 @@ class RAFA(BaseDetector):
             # overlapping windows), giving one score per timestep.
             n = np.asarray(X).reshape(-1).shape[0]
             timeline = np.zeros(n, dtype=np.float64)
-            for r, i in enumerate(idx):
-                lo = i
-                hi = min(i + self.slidingWindow, n)
-                timeline[lo:hi] = np.maximum(timeline[lo:hi], win_score[r])
+            if len(idx) > 1000:
+                # Vectorized: use scatter-reduce via np.maximum.at
+                for offset in range(min(self.slidingWindow, 64)):
+                    valid = idx + offset < n
+                    if not valid.any():
+                        break
+                    positions = idx[valid] + offset
+                    scores = win_score[valid]
+                    np.maximum.at(timeline, positions, scores)
+            else:
+                for r, i in enumerate(idx):
+                    lo = i
+                    hi = min(i + self.slidingWindow, n)
+                    timeline[lo:hi] = np.maximum(timeline[lo:hi], win_score[r])
             self.decision_scores_ = timeline
             return self
         except BaseException:
