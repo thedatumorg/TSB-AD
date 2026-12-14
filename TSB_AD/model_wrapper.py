@@ -10,6 +10,8 @@ Unsupervise_AD_Pool = ['FFT', 'SR', 'NORMA', 'Series2Graph', 'Sub_IForest', 'IFo
 Semisupervise_AD_Pool = ['Left_STAMPi', 'SAND', 'MCD', 'Sub_MCD', 'OCSVM', 'Sub_OCSVM', 'AutoEncoder', 'CNN', 'LSTMAD', 'TranAD', 'USAD', 'OmniAnomaly', 'PatchTST',
                         'AnomalyTransformer', 'TimesNet', 'FITS', 'Donut', 'OFA', 'MOMENT_FT', 'M2N2', 'TSPulse_FT', 'xLSTMAD', 'CHARM', 'StreamVAE', 'HSF', 'PaAno_PAI', 'SHADE', 'TimeRCD_MAFT', 'AxonAD', 'VERITY_AD', 'Syntropic']
 
+Unsupervise_AD_Pool.append('VETime')
+
 def run_Unsupervise_AD(model_name, data, **kwargs):
     try:
         function_name = f'run_{model_name}'
@@ -653,3 +655,13 @@ def run_VERITY_AD(data_train, data_test, **kwargs):
     score = run_VERITY_AD_Semisupervised(data_train, data_test, HP=kwargs)
     return np.asarray(score).ravel()
 
+
+
+def run_VETime(data, variant, win_size=None, max_tokens=2048,
+               device=None, checkpoint=None, model_id=None,
+               cache_dir=None):
+    from .models.VETime import VETime
+    detector = VETime(variant=variant, input_c=data.shape[1], device=device,
+                      checkpoint=checkpoint, model_id=model_id, cache_dir=cache_dir,
+                      win_size=win_size, max_tokens=max_tokens)
+    return detector.zero_shot(data)

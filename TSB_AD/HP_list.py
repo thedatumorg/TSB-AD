@@ -347,3 +347,16 @@ Optimal_Uni_algo_HP_dict = {
     'AxonAD': {'win_size': 100, 'd_model': 128, 'num_heads': 8, 'lr': 0.0005, 'kl_tail_k': 10, 'forecast_steps': 1},
     'VERITY_AD': {},
 }
+
+Uni_algo_HP_dict['VETime'] = {
+    'variant': ['U'], 'win_size': [15008],
+}
+Optimal_Uni_algo_HP_dict['VETime'] = {
+    'variant': 'U', 'win_size': 15008,
+}
+Multi_algo_HP_dict['VETime'] = {
+    'variant': ['M'], 'win_size': [5000], 'max_tokens': [2048],
+}
+Optimal_Multi_algo_HP_dict['VETime'] = {
+    'variant': 'M', 'win_size': 5000, 'max_tokens': 2048,
+}
