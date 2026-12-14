@@ -29,3 +29,8 @@ eval_results_v3/
 *.log
 # agent status (never commit)
 status.md
+
+# local-only docs/results
+experiments.md
+REVIEW_RAFA.md
+eval_results/metrics/RAFA_per_file.csv
