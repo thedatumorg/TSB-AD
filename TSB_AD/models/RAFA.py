@@ -131,11 +131,10 @@ class RAFA(BaseDetector):
             row = X[i:i + ws]
             mu = row.mean()
             sd = row.std()
-            # Zero-variance windows map to the zero vector: every normalized
-            # difference (x - mu)/sd is 0. Keeping the raw row (e.g. a flat
-            # segment at level 5) would place it ~sqrt(ws)*level away from
-            # all z-scored neighbours and break both calibration and scoring.
-            Z[r] = np.zeros(ws) if sd < 1e-12 else (row - mu) / sd
+            # Zero-variance windows: keep the centered row (row - mu) — for a
+            # truly flat window this is 0, but near-constant windows keep
+            # their residual shape instead of being flattened to all-zeros.
+            Z[r] = row - mu if sd < 1e-12 else (row - mu) / sd
         return Z, idx
 
     # ------------------------------------------------------------------ #
