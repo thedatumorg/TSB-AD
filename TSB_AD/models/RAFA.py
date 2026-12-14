@@ -73,8 +73,10 @@ class RAFA(BaseDetector):
 
     def __init__(self, slidingWindow=64, n_neighbors=100,
                  expected_anomaly_rate=0.05, calib_samples=1000,
-                 margin=20, n_jobs=1, contamination=0.1, max_chunk=100_000):
+                 margin=20, n_jobs=1, contamination=0.1, max_chunk=100_000,
+                 normalize=True):
         super().__init__(contamination=contamination)
+        self.normalize = bool(normalize)
         self.slidingWindow = int(slidingWindow)
         self.n_neighbors = int(n_neighbors)
         self.expected_anomaly_rate = float(expected_anomaly_rate)
@@ -136,16 +138,18 @@ class RAFA(BaseDetector):
             idx = np.arange(M)
         else:
             idx = np.arange(0, M * stride, stride)
-        Z = np.empty((M, ws), dtype=np.float64)
-        for r, i in enumerate(idx):
-            row = X[i:i + ws]
-            mu = row.mean()
-            sd = row.std()
-            # Zero-variance windows: keep the centered row (row - mu) — for a
-            # truly flat window this is 0, but near-constant windows keep
-            # their residual shape instead of being flattened to all-zeros.
-            Z[r] = row - mu if sd < 1e-12 else (row - mu) / sd
-        return Z, idx
+        Z = X[np.add.outer(idx, np.arange(ws))].copy()
+        if self.normalize:
+            for r in range(Z.shape[0]):
+                mu = Z[r].mean()
+                sd = Z[r].std()
+                # Zero-variance windows: keep the centered row (row - mu) — for a
+                # truly flat window this is 0, but near-constant windows keep
+                # their residual shape instead of being flattened to all-zeros.
+                Z[r] = Z[r] - mu if sd < 1e-12 else (Z[r] - mu) / sd
+        # else: raw (un-normalized) window rows — calibration and scoring
+        # both operate on the un-normalized values.
+        return Z.astype(np.float64, copy=False), idx
 
     # ------------------------------------------------------------------ #
     def _calibrate_pooled(self, Z_list, idx_list):
