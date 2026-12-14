@@ -73,7 +73,7 @@ class RAFA(BaseDetector):
 
     def __init__(self, slidingWindow=64, n_neighbors=100,
                  expected_anomaly_rate=0.05, calib_samples=1000,
-                 margin=20, n_jobs=1, contamination=0.1):
+                 margin=20, n_jobs=1, contamination=0.1, max_chunk=100_000):
         super().__init__(contamination=contamination)
         self.slidingWindow = int(slidingWindow)
         self.n_neighbors = int(n_neighbors)
@@ -81,6 +81,7 @@ class RAFA(BaseDetector):
         self.calib_samples = int(calib_samples)
         self.margin = int(margin)
         self.n_jobs = int(n_jobs)
+        self.max_chunk = int(max_chunk)
         self._db_dir = None
         self._db = None
         self._calib = None
@@ -122,7 +123,16 @@ class RAFA(BaseDetector):
                 f"series length {n} is too short for RAFA windowing")
         ws, stride = fit
         M = (n - ws) // stride + 1
-        if stride == 1:
+        # Keep the per-chunk collection small (HNSW + exact passes scale
+        # with this): subsample the stride-1 starts to at most ~4000 rows,
+        # spanning the whole chunk so every region of the timeline is
+        # still covered by some window (scores fold back by max-pool).
+        max_rows = 4000
+        if M > max_rows:
+            step = max(2, int(np.ceil(M / max_rows)))
+            idx = np.arange(0, M, step)
+            M = idx.size
+        elif stride == 1:
             idx = np.arange(M)
         else:
             idx = np.arange(0, M * stride, stride)
@@ -138,8 +148,50 @@ class RAFA(BaseDetector):
         return Z, idx
 
     # ------------------------------------------------------------------ #
+    def _calibrate_pooled(self, Z_list, idx_list):
+        """Calibrate the radius from samples drawn across ALL chunks of the
+        series (the radius is one global value, not per-chunk).
+        """
+        W = self.slidingWindow
+        s_target = self.calib_samples
+        per = max(2, s_target // max(len(Z_list), 1))
+        parts = []
+        for Z, idx in zip(Z_list, idx_list):
+            M = Z.shape[0]
+            grid = np.arange(0, M, W)
+            m = min(per, grid.size)
+            if m <= 1:
+                continue
+            sel = grid if m == grid.size else grid[np.unique(
+                np.linspace(0, grid.size - 1, m).astype(int))]
+            m = sel.size
+            k_eff = min(self.n_neighbors, m - 1)
+            S = Z[sel]
+            nrm = (S ** 2).sum(axis=1)
+            d2 = np.maximum(nrm[:, None] + nrm[None, :] - 2.0 * (S @ S.T), 0.0)
+            overlap = np.abs(idx[sel][:, None] - idx[sel][None, :]) < W
+            d2[overlap] = np.inf
+            part = np.argpartition(d2, k_eff, axis=1)[:, :k_eff]
+            d = d2[np.arange(m)[:, None], part]
+            d = d[np.isfinite(d)]
+            if d.size:
+                parts.append(d)
+        if not parts:
+            radius = 2.0
+        else:
+            d_knn = np.concatenate(parts)
+            d_knn[d_knn < 1e-7] = 0.0
+            pct = self.expected_anomaly_rate * 100
+            radius = float(np.percentile(d_knn, pct))
+            if radius <= 1e-9:
+                pos = d_knn[d_knn > 0]
+                radius = (float(pos[0]) if pos.size > 0 else 2.0) * 0.5
+            radius = max(radius, 1e-9)
+        self._calib = {'radius': radius, 'n_sample': s_target}
+        return radius
+
     def _calibrate(self, Z, idx):
-        """Calibrate radius as P50 of the kNN squared-L2 distance sample.
+        """Calibration distance sample (pooled squared-L2 kNN distances).
 
         Rows are sampled on a stride-``W`` grid so every pair of sampled
         rows is at least one window apart. Per sampled row, compute the
@@ -205,8 +257,13 @@ class RAFA(BaseDetector):
 
     # ------------------------------------------------------------------ #
     @staticmethod
-    def _mutual_dedup(cand, d, W):
+    def _mutual_dedup(cand, d, W, pos=None):
         """Keep a mutually W-separated subset of candidate rows.
+
+        ``pos`` holds the GLOBAL series positions of the candidates (the
+        same array used by the genuine filter). When ``pos`` is given it is
+        used for the W-separation test; otherwise the candidate values
+        themselves are assumed to already be the positions.
 
         The genuine filter only ensures each candidate is >= W away from
         the *query* row; it does NOT separate candidates from each other.
@@ -222,14 +279,16 @@ class RAFA(BaseDetector):
         n = cand.size
         if n <= 1:
             return cand, d
+        pos_arr = pos if pos is not None else cand
         order = np.argsort(d, kind="stable")
         c = cand[order]
         dd = d[order]
+        p = pos_arr[order]
         # Greedy with sorted-list membership check
-        kept_c = []  # accepted candidate values (sorted insert)
+        kept_c = []  # accepted positions (sorted insert)
         keep_mask = np.zeros(n, dtype=bool)
         for j in range(n):
-            val = c[j]
+            val = p[j]
             lo = val - W + 1
             hi = val + W - 1
             # Binary search in kept_c for any value in [lo, hi]
@@ -240,7 +299,7 @@ class RAFA(BaseDetector):
             _bisect_insert(kept_c, val)
         return c[keep_mask], dd[keep_mask]
 
-    def _score_windows(self, Z, radius):
+    def _score_windows(self, Z, radius, gidx):
         """Per-window anomaly score: relative sample-count deficit.
 
         For each window, fetch enough candidates from HNSW to survive
@@ -282,13 +341,14 @@ class RAFA(BaseDetector):
                 if cand.size == 0:
                     resolved[i] = True
                     continue
-                genuine = (cand != i) & (np.abs(cand - i) >= W)
+                cpos = gidx[cand]
+                genuine = (cand != i) & (np.abs(cpos - gidx[i]) >= W)
                 cand = cand[genuine]
                 d = d[genuine]
                 if d.size == 0:
                     resolved[i] = True
                     continue
-                cand, d = self._mutual_dedup(cand, d, W)
+                cand, d = self._mutual_dedup(cand, d, W, gidx[cand])
                 in_r = d <= radius
                 if in_r.all() and k_cur < k_max:
                     # top-k truncated: every returned genuine candidate is
@@ -304,7 +364,8 @@ class RAFA(BaseDetector):
             cur_k = min(cur_k * 2, M)
         # HNSW is approximate: rows whose full top-k fit inside the radius
         # were still left unresolved (truncated). Resolve them EXACTLY over
-        # the ingested collection, with the very same validity rules as the
+        # this chunk's ingested collection (bounded by max_chunk, so the
+        # O(M_chunk * M) pass is cheap), with the same validity rules as the
         # HNSW path (exclude self, exclude overlap |i-j| < W, d <= radius).
         stored = self._db._stored
         if stored is not None and len(need_more):
@@ -312,7 +373,6 @@ class RAFA(BaseDetector):
             idx = np.asarray(need_more, dtype=np.int64)
             n_rows = stored.shape[0]
             sq_stored = (stored ** 2).sum(1)  # (n_rows,)
-            # Chunk to avoid O(N*M) memory blowup on large collections
             chunk_size = max(200, min(4000, 4_000_000 // max(n_rows, 1)))
             for start in range(0, len(idx), chunk_size):
                 c = idx[start:start + chunk_size]
@@ -323,20 +383,13 @@ class RAFA(BaseDetector):
                 d2 = np.where(valid, np.maximum(d2, 0.0), np.inf)
                 s_in_r[c] = (d2 <= radius).sum(axis=1).astype(np.float64)
                 del d2
-            need_more.clear()
         # Baseline: average genuine neighbours within radius over the FULL
         # ingested collection, measured with this exact same query path
         # (HNSW fetch + genuine/overlap filter + radius filter). Using the
         # collection mean (not a separate sampled estimate) keeps calibration
         # and scoring fully consistent.
-        avg_samples_in_radius = float(s_in_r.mean())
         self._s_in_r = s_in_r  # expose for diagnostics
-        if avg_samples_in_radius < 1e-12:
-            return np.ones(M, dtype=np.float64)
-        self._calib['avg_samples_in_radius'] = avg_samples_in_radius
-        out = 1.0 - s_in_r / avg_samples_in_radius
-        out = np.where(np.isfinite(out), out, 1.0)
-        return np.maximum(out, 0.0)
+        return s_in_r  # rescaled in fit() with the pooled global average
 
     # ------------------------------------------------------------------ #
     def fit(self, X):
@@ -352,37 +405,57 @@ class RAFA(BaseDetector):
         -------
         self
         """
-        Z, idx = self._window_and_zscore(X)
-        self._db_dir = tempfile.mkdtemp(prefix="rafa_")
-        try:
+        X = np.asarray(X, dtype=np.float64).reshape(-1)
+        n = X.shape[0]
+        max_chunk = max(self.max_chunk, self.slidingWindow + 1)
+        # ---- 1) per-chunk windowing ------------------------------------ #
+        chunks = []  # (offset, Z_chunk, idx_local)
+        for start in range(0, n, max_chunk):
+            seg = X[start:start + max_chunk]
+            Zc, idxc = self._window_and_zscore(seg)
+            chunks.append((start, Zc, idxc))
+        # ---- 2) global radius (samples drawn across ALL chunks) -------- #
+        radius = self._calibrate_pooled([c[1] for c in chunks],
+                                        [c[2] for c in chunks])
+        # ---- 3) per-chunk scoring with isolated vector DBs -------------- #
+        s_in_r_parts = []
+        all_idx = []
+        for offset, Zc, idxc in chunks:
+            gidx = np.asarray(idxc) + offset  # GLOBAL series positions
+            self._db_dir = tempfile.mkdtemp(prefix="rafa_")
             self._db = VectorDB(path=self._db_dir)
             self._db.set_collection(name="rafa")
-            self._db.ingest(Z)
-            radius = self._calibrate(Z, idx)
-            win_score = self._score_windows(Z, radius)
-            # Fold window scores back onto the series timeline (max over
-            # overlapping windows), giving one score per timestep.
-            n = np.asarray(X).reshape(-1).shape[0]
-            timeline = np.zeros(n, dtype=np.float64)
-            if len(idx) > 1000:
-                # Vectorized: use scatter-reduce via np.maximum.at
-                for offset in range(min(self.slidingWindow, 64)):
-                    valid = idx + offset < n
-                    if not valid.any():
-                        break
-                    positions = idx[valid] + offset
-                    scores = win_score[valid]
-                    np.maximum.at(timeline, positions, scores)
-            else:
-                for r, i in enumerate(idx):
-                    lo = i
-                    hi = min(i + self.slidingWindow, n)
-                    timeline[lo:hi] = np.maximum(timeline[lo:hi], win_score[r])
-            self.decision_scores_ = timeline
-            return self
-        except BaseException:
-            self.close()
-            raise
+            self._db.ingest(Zc)
+            s_in_r_parts.append(self._score_windows(Zc, radius, gidx))
+            self.close()  # drop this chunk's DB before the next one
+            all_idx.append(gidx)
+        all_idx = np.concatenate(all_idx)
+        s_in_r = np.concatenate(s_in_r_parts)
+        # ---- 4) global baseline + rescale ------------------------------ #
+        avg = float(s_in_r.mean())
+        self._calib['avg_samples_in_radius'] = avg
+        if avg < 1e-12:
+            win_score = np.ones_like(s_in_r)
+        else:
+            win_score = np.maximum(1.0 - s_in_r / avg, 0.0)
+        win_score = np.where(np.isfinite(win_score), win_score, 1.0)
+        # ---- 5) fold window scores back onto the series timeline -------- #
+        timeline = np.zeros(n, dtype=np.float64)
+        W = self.slidingWindow
+        if len(all_idx) > 1000:
+            for offset in range(min(W, 64)):
+                valid = all_idx + offset < n
+                if not valid.any():
+                    break
+                np.maximum.at(timeline, all_idx[valid] + offset,
+                              win_score[valid])
+        else:
+            for r, i in enumerate(all_idx):
+                lo = i
+                hi = min(i + W, n)
+                timeline[lo:hi] = np.maximum(timeline[lo:hi], win_score[r])
+        self.decision_scores_ = timeline
+        return self
 
     # ------------------------------------------------------------------ #
     def decision_function(self, X):
