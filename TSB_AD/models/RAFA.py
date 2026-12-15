@@ -444,20 +444,18 @@ class RAFA(BaseDetector):
             win_score = np.maximum(1.0 - s_in_r / avg, 0.0)
         win_score = np.where(np.isfinite(win_score), win_score, 1.0)
         # ---- 5) fold window scores back onto the series timeline -------- #
+        # KNN-style join (same as TSB_AD/models/KNN.py): each window's score
+        # is placed at the window's START index (positional alignment, no
+        # max-pool over the window span). Head/tail gaps are padded with the
+        # first / last window score, exactly like KNN's
+        # `[s0]*ceil((W-1)/2) + scores + [s_last]*((W-1)//2)` padding.
         timeline = np.zeros(n, dtype=np.float64)
-        W = self.slidingWindow
-        if len(all_idx) > 1000:
-            for offset in range(min(W, 64)):
-                valid = all_idx + offset < n
-                if not valid.any():
-                    break
-                np.maximum.at(timeline, all_idx[valid] + offset,
-                              win_score[valid])
-        else:
-            for r, i in enumerate(all_idx):
-                lo = i
-                hi = min(i + W, n)
-                timeline[lo:hi] = np.maximum(timeline[lo:hi], win_score[r])
+        timeline[all_idx] = win_score
+        first_i, last_i = int(all_idx[0]), int(all_idx[-1])
+        if first_i > 0:
+            timeline[:first_i] = win_score[0]
+        if last_i < n - 1:
+            timeline[last_i + 1:] = win_score[-1]
         self.decision_scores_ = timeline
         return self
 
