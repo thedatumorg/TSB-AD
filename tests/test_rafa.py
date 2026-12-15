@@ -95,8 +95,8 @@ def test_calibration_matches_brute_force():
     assert np.isfinite(cal['avg_samples_in_radius']) and cal['avg_samples_in_radius'] > 0.0
 
     d2s = _knn_dist_sample(x, W, k, n_calib)  # squared-L2, same as Chroma
-    # radius = P(expected_anomaly_rate*100); default expected_anomaly_rate=0.10 -> P10
-    pct = d.expected_anomaly_rate * 100
+    # radius = P(radius_percentile*100); default radius_percentile=0.05 -> P5
+    pct = d.radius_percentile * 100
     p = float(np.percentile(d2s, pct))
     assert abs(cal['radius'] / p - 1.0) < 0.02, (cal['radius'], p)
     d.close()

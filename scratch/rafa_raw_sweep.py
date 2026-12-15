@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """RAFA_RAW HP probe sweep.
 
-Grid: n_neighbors in {20, 50, 100}  x  expected_anomaly_rate in {0.03, 0.10, 0.30}
+Grid: n_neighbors in {20, 50, 100}  x  radius_percentile in {0.03, 0.10, 0.30}
 Plus a BASELINE row at the currently committed HPs (n_neighbors=100, rate=0.10).
 
 Probe set: 15 files spread across families & series lengths from the
@@ -58,7 +58,7 @@ for k, rate, tag in CFG:
         label = labels_by_file[fname]
         try:
             score = run_RAFA_RAW(data, slidingWindow=64, n_neighbors=k,
-                                 expected_anomaly_rate=rate, calib_samples=1000,
+                                 radius_percentile=rate, calib_samples=1000,
                                  margin=20)
             m = get_metrics(score, label,
                             slidingWindow=find_length_rank(data.reshape(-1, 1), rank=1))

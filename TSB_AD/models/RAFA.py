@@ -57,9 +57,10 @@ class RAFA(BaseDetector):
     n_neighbors : int
         Number of genuine nearest neighbours ``k`` used for calibration
         (default 5).
-    expected_anomaly_rate : float
-        Accepted for wrapper/HP compatibility; not used by the P50
-        radius calibration.
+    radius_percentile : float
+        Percentile (as a fraction, e.g. 0.10 -> P10, 0.05 -> P5,
+        0.02 -> P2) of the sampled pairwise kNN distances that defines
+        the scoring radius used to count points within reach.
     calib_samples : int
         Maximum number of rows sampled for the pairwise-distance
         calibration (default 1000; the whole collection is used if it is
@@ -72,14 +73,14 @@ class RAFA(BaseDetector):
     """
 
     def __init__(self, slidingWindow=64, n_neighbors=100,
-                 expected_anomaly_rate=0.05, calib_samples=1000,
+                 radius_percentile=0.05, calib_samples=1000,
                  margin=20, n_jobs=1, contamination=0.1, max_chunk=100_000,
                  normalize=True):
         super().__init__(contamination=contamination)
         self.normalize = bool(normalize)
         self.slidingWindow = int(slidingWindow)
         self.n_neighbors = int(n_neighbors)
-        self.expected_anomaly_rate = float(expected_anomaly_rate)
+        self.radius_percentile = float(radius_percentile)
         self.calib_samples = int(calib_samples)
         self.margin = int(margin)
         self.n_jobs = int(n_jobs)
@@ -185,7 +186,7 @@ class RAFA(BaseDetector):
         else:
             d_knn = np.concatenate(parts)
             d_knn[d_knn < 1e-7] = 0.0
-            pct = self.expected_anomaly_rate * 100
+            pct = self.radius_percentile * 100
             radius = float(np.percentile(d_knn, pct))
             if radius <= 1e-9:
                 pos = d_knn[d_knn > 0]
@@ -240,7 +241,7 @@ class RAFA(BaseDetector):
         if d_knn.size == 0:
             self._calib = {'radius': float('inf'), 'avg_samples_in_radius': 1.0, 'n_sample': s}
             return float('inf'), 1.0
-        pct = self.expected_anomaly_rate * 100  # e.g. 0.10 → P10
+        pct = self.radius_percentile * 100  # e.g. 0.10 → P10
         # Snap floating-point noise (duplicates z-scored from different raw
         # values land at ~1e-14, not exactly 0) to exact zero.
         eps = 1e-7
