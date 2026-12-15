@@ -412,10 +412,20 @@ class RAFA(BaseDetector):
         X = np.asarray(X, dtype=np.float64).reshape(-1)
         n = X.shape[0]
         max_chunk = max(self.max_chunk, self.slidingWindow + 1)
-        # ---- 1) per-chunk windowing ------------------------------------ #
+        # ---- 1) per-chunk windowing (window-continuous) --------------- #
+        # Chunks must be window-continuous: stride = max_chunk - W + 1 so
+        # consecutive chunks overlap by (W - 1) timesteps. Every stride-1
+        # window of the full series (start s, span [s, s+W)) is therefore
+        # fully contained in at least one chunk, and the join (score placed
+        # at the window center) never has a gap at a chunk boundary.
+        Wmax = self.slidingWindow
+        stride_h = max(1, max_chunk - Wmax + 1)
+        starts = [s for s in range(0, n, stride_h) if s + max_chunk <= n]
+        if not starts or starts[-1] + max_chunk < n:
+            starts.append(max(0, n - max_chunk))
         chunks = []  # (offset, Z_chunk, idx_local)
-        for start in range(0, n, max_chunk):
-            seg = X[start:start + max_chunk]
+        for start in starts:
+            seg = X[start:min(start + max_chunk, n)]
             Zc, idxc = self._window_and_zscore(seg)
             chunks.append((start, Zc, idxc))
         # ---- 2) global radius (samples drawn across ALL chunks) -------- #
@@ -444,18 +454,20 @@ class RAFA(BaseDetector):
             win_score = np.maximum(1.0 - s_in_r / avg, 0.0)
         win_score = np.where(np.isfinite(win_score), win_score, 1.0)
         # ---- 5) fold window scores back onto the series timeline -------- #
-        # KNN-style join (same as TSB_AD/models/KNN.py): each window's score
-        # is placed at the window's START index (positional alignment, no
-        # max-pool over the window span). Head/tail gaps are padded with the
-        # first / last window score, exactly like KNN's
-        # `[s0]*ceil((W-1)/2) + scores + [s_last]*((W-1)//2)` padding.
-        timeline = np.zeros(n, dtype=np.float64)
-        timeline[all_idx] = win_score
-        first_i, last_i = int(all_idx[0]), int(all_idx[-1])
-        if first_i > 0:
-            timeline[:first_i] = win_score[0]
-        if last_i < n - 1:
-            timeline[last_i + 1:] = win_score[-1]
+        # Center-join: each window's score is placed at the window CENTER
+        # (start + W//2). With window-continuous chunking, centers of
+        # consecutive windows are <= W apart, so a direct assignment
+        # (no mean/max pooling needed) leaves at most (W-1)-step gaps,
+        # which we fill by linear interpolation; only the two ends of the
+        # full series are padded (constant) with the first/last score.
+        centers = all_idx + self.slidingWindow // 2
+        centers = np.clip(centers, 0, n - 1)
+        # Merge duplicate centers (chunk overlap can yield the same center):
+        # keep the MAX score (most anomalous view wins).
+        unique_c, inv = np.unique(centers, return_inverse=True)
+        merged = np.zeros(unique_c.size, dtype=np.float64)
+        np.maximum.at(merged, inv, win_score)
+        timeline = np.interp(np.arange(n), unique_c, merged)
         self.decision_scores_ = timeline
         return self
 
