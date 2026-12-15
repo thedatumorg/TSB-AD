@@ -34,3 +34,4 @@ status.md
 experiments.md
 REVIEW_RAFA.md
 eval_results/metrics/RAFA_per_file.csv
+scores_archive/*_scores_*/
