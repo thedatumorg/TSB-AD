@@ -7,7 +7,7 @@ from sklearn.preprocessing import MinMaxScaler
 from .utils.slidingWindows import find_length_rank
 
 Unsupervise_AD_Pool = ['FFT', 'SR', 'NORMA', 'Series2Graph', 'Sub_IForest', 'IForest', 'LOF', 'Sub_LOF', 'POLY', 'MatrixProfile', 'Sub_PCA', 'PCA', 'HBOS',
-                        'Sub_HBOS', 'KNN', 'Sub_KNN','KMeansAD', 'KMeansAD_U', 'KShapeAD', 'COPOD', 'CBLOF', 'COF', 'EIF', 'RobustPCA', 'MMPAD', 'Lag_Llama', 'TimesFM', 'Chronos', 'MOMENT_ZS', 'TSPulse_ZS', 'Time_RCD', 'HSF_U', 'HSF_Causal', 'RAFA_ZS', 'RAFA_RAW']
+                        'Sub_HBOS', 'KNN', 'Sub_KNN','KMeansAD', 'KMeansAD_U', 'KShapeAD', 'COPOD', 'CBLOF', 'COF', 'EIF', 'RobustPCA', 'MMPAD', 'Lag_Llama', 'TimesFM', 'Chronos', 'MOMENT_ZS', 'TSPulse_ZS', 'Time_RCD', 'HSF_U', 'HSF_Causal', 'RAFA_ZS', 'RAFA_RAW', 'RAFA_RAW_rate05', 'RAFA_RAW_rate02']
 Semisupervise_AD_Pool = ['Left_STAMPi', 'SAND', 'MCD', 'Sub_MCD', 'OCSVM', 'Sub_OCSVM', 'AutoEncoder', 'CNN', 'LSTMAD', 'TranAD', 'USAD', 'OmniAnomaly', 'PatchTST',
                         'AnomalyTransformer', 'TimesNet', 'FITS', 'Donut', 'OFA', 'MOMENT_FT', 'M2N2', 'TSPulse_FT', 'xLSTMAD', 'CHARM', 'StreamVAE', 'HSF', 'PaAno_PAI', 'SHADE', 'TimeRCD_MAFT', 'AxonAD', 'VERITY_AD', 'Syntropic']
 
@@ -243,6 +243,36 @@ def run_RAFA_RAW(data, slidingWindow=64, n_neighbors=100,
                expected_anomaly_rate=expected_anomaly_rate,
                calib_samples=calib_samples, margin=margin,
                n_jobs=n_jobs, contamination=contamination, normalize=False)
+    try:
+        clf.fit(data)
+        return clf.decision_scores_.ravel()
+    finally:
+        clf.close()
+
+def run_RAFA_RAW_rate05(data, slidingWindow=64, n_neighbors=100,
+                  expected_anomaly_rate=0.05, calib_samples=1000,
+                  margin=20, n_jobs=1, contamination=0.1):
+    """RAFA_RAW (normalize=False) with expected_anomaly_rate=0.05 (P5 radius)."""
+    from .models.RAFA import RAFA
+    clf = RAFA(slidingWindow=slidingWindow, n_neighbors=n_neighbors,
+                expected_anomaly_rate=expected_anomaly_rate,
+                calib_samples=calib_samples, margin=margin,
+                n_jobs=n_jobs, contamination=contamination, normalize=False)
+    try:
+        clf.fit(data)
+        return clf.decision_scores_.ravel()
+    finally:
+        clf.close()
+
+def run_RAFA_RAW_rate02(data, slidingWindow=64, n_neighbors=100,
+                  expected_anomaly_rate=0.02, calib_samples=1000,
+                  margin=20, n_jobs=1, contamination=0.1):
+    """RAFA_RAW (normalize=False) with expected_anomaly_rate=0.02 (P2 radius)."""
+    from .models.RAFA import RAFA
+    clf = RAFA(slidingWindow=slidingWindow, n_neighbors=n_neighbors,
+                expected_anomaly_rate=expected_anomaly_rate,
+                calib_samples=calib_samples, margin=margin,
+                n_jobs=n_jobs, contamination=contamination, normalize=False)
     try:
         clf.fit(data)
         return clf.decision_scores_.ravel()

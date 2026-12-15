@@ -349,4 +349,6 @@ Optimal_Uni_algo_HP_dict = {
     'VERITY_AD': {},
     'RAFA_ZS': {'slidingWindow': 64, 'n_neighbors': 100, 'expected_anomaly_rate': 0.10, 'calib_samples': 1000, 'margin': 20, 'n_jobs': 1},
     'RAFA_RAW': {'slidingWindow': 64, 'n_neighbors': 100, 'expected_anomaly_rate': 0.10, 'calib_samples': 1000, 'margin': 20, 'n_jobs': 1},
+    'RAFA_RAW_rate05': {'slidingWindow': 64, 'n_neighbors': 100, 'expected_anomaly_rate': 0.05, 'calib_samples': 1000, 'margin': 20, 'n_jobs': 1},
+    'RAFA_RAW_rate02': {'slidingWindow': 64, 'n_neighbors': 100, 'expected_anomaly_rate': 0.02, 'calib_samples': 1000, 'margin': 20, 'n_jobs': 1},
 }
