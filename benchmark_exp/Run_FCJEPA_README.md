@@ -12,8 +12,8 @@ TSB-AD Eva sets (350 univariate, 180 multivariate series, no failures):
 
 | Benchmark | VUS-PR | VUS-ROC | AUC-PR | AUC-ROC | Standard-F1 | PA-F1 | Event-based-F1 | R-based-F1 | Affiliation-F |
 |---|---|---|---|---|---|---|---|---|---|
-| TSB-AD-U | 0.651 | 0.926 | 0.617 | 0.910 | 0.640 | 0.776 | 0.721 | 0.646 | 0.921 |
-| TSB-AD-M | 0.566 | 0.889 | 0.529 | 0.870 | 0.577 | 0.772 | 0.675 | 0.580 | 0.893 |
+| TSB-AD-U | 0.648 | 0.926 | 0.614 | 0.911 | 0.637 | 0.774 | 0.718 | 0.645 | 0.921 |
+| TSB-AD-M | 0.590 | 0.892 | 0.553 | 0.871 | 0.598 | 0.777 | 0.690 | 0.597 | 0.900 |
 
 Per-series VUS-PR (leaderboard format):
 `leaderboard_results/{Uni,Multi}_FC-JEPA.csv`. All nine metrics per series:
