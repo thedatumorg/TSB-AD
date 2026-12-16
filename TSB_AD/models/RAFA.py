@@ -67,15 +67,20 @@ class RAFA(BaseDetector):
         smaller).
     margin : int
         Extra neighbours fetched beyond ``k + 2W`` for HNSW recall.
-    contamination : float
-        Passed to BaseDetector for API compatibility; unused (the metric
-        layer sweeps thresholds).
+    contamination : float, optional
+        Expected anomaly rate, passed to BaseDetector for API compatibility
+        (the metric layer sweeps thresholds, so it does not affect scores).
+        Defaults to ``radius_percentile`` so the anomaly-rate knob stays
+        consistent with the radius percentile.
     """
 
     def __init__(self, slidingWindow=64, n_neighbors=100,
                  radius_percentile=0.05, calib_samples=1000,
-                 margin=20, n_jobs=1, contamination=0.1, max_chunk=100_000,
+                 margin=20, n_jobs=1, contamination=None, max_chunk=100_000,
                  normalize=True):
+        radius_percentile = float(radius_percentile)
+        if contamination is None:
+            contamination = radius_percentile
         super().__init__(contamination=contamination)
         self.normalize = bool(normalize)
         self.slidingWindow = int(slidingWindow)

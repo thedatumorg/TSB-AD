@@ -221,12 +221,12 @@ def run_KNN(data, slidingWindow=1, n_neighbors=10, method='largest', n_jobs=1):
 
 def run_RAFA_ZS(data, slidingWindow=64, n_neighbors=100,
                 radius_percentile=0.10, calib_samples=1000,
-                margin=20, n_jobs=1, contamination=0.1):
+                margin=20, n_jobs=1):
     from .models.RAFA import RAFA
     clf = RAFA(slidingWindow=slidingWindow, n_neighbors=n_neighbors,
                radius_percentile=radius_percentile,
                calib_samples=calib_samples, margin=margin,
-               n_jobs=n_jobs, contamination=contamination)
+               n_jobs=n_jobs, contamination=radius_percentile)
     try:
         clf.fit(data)
         return clf.decision_scores_.ravel()
@@ -236,13 +236,13 @@ def run_RAFA_ZS(data, slidingWindow=64, n_neighbors=100,
 
 def run_RAFA_RAW(data, slidingWindow=64, n_neighbors=100,
                  radius_percentile=0.10, calib_samples=1000,
-                 margin=20, n_jobs=1, contamination=0.1):
+                 margin=20, n_jobs=1):
     """RAFA_ZS with per-window z-score normalization DISABLED (raw windows)."""
     from .models.RAFA import RAFA
     clf = RAFA(slidingWindow=slidingWindow, n_neighbors=n_neighbors,
                radius_percentile=radius_percentile,
                calib_samples=calib_samples, margin=margin,
-               n_jobs=n_jobs, contamination=contamination, normalize=False)
+               n_jobs=n_jobs, contamination=radius_percentile, normalize=False)
     try:
         clf.fit(data)
         return clf.decision_scores_.ravel()
@@ -251,13 +251,13 @@ def run_RAFA_RAW(data, slidingWindow=64, n_neighbors=100,
 
 def run_RAFA_RAW_pctRadius05(data, slidingWindow=64, n_neighbors=100,
                   radius_percentile=0.05, calib_samples=1000,
-                  margin=20, n_jobs=1, contamination=0.1):
+                  margin=20, n_jobs=1):
     """RAFA_RAW (normalize=False) with radius_percentile=0.05 (P5 radius)."""
     from .models.RAFA import RAFA
     clf = RAFA(slidingWindow=slidingWindow, n_neighbors=n_neighbors,
                 radius_percentile=radius_percentile,
                 calib_samples=calib_samples, margin=margin,
-                n_jobs=n_jobs, contamination=contamination, normalize=False)
+                n_jobs=n_jobs, contamination=radius_percentile, normalize=False)
     try:
         clf.fit(data)
         return clf.decision_scores_.ravel()
@@ -266,13 +266,13 @@ def run_RAFA_RAW_pctRadius05(data, slidingWindow=64, n_neighbors=100,
 
 def run_RAFA_RAW_pctRadius02(data, slidingWindow=64, n_neighbors=100,
                   radius_percentile=0.02, calib_samples=1000,
-                  margin=20, n_jobs=1, contamination=0.1):
+                  margin=20, n_jobs=1):
     """RAFA_RAW (normalize=False) with radius_percentile=0.02 (P2 radius)."""
     from .models.RAFA import RAFA
     clf = RAFA(slidingWindow=slidingWindow, n_neighbors=n_neighbors,
                 radius_percentile=radius_percentile,
                 calib_samples=calib_samples, margin=margin,
-                n_jobs=n_jobs, contamination=contamination, normalize=False)
+                n_jobs=n_jobs, contamination=radius_percentile, normalize=False)
     try:
         clf.fit(data)
         return clf.decision_scores_.ravel()
@@ -281,13 +281,13 @@ def run_RAFA_RAW_pctRadius02(data, slidingWindow=64, n_neighbors=100,
 
 def run_RAFA_RAW_w100(data, slidingWindow=100, n_neighbors=100,
                   radius_percentile=0.10, calib_samples=1000,
-                  margin=20, n_jobs=1, contamination=0.1):
+                  margin=20, n_jobs=1):
     """RAFA_RAW (normalize=False) with slidingWindow=100, radius_percentile=0.10."""
     from .models.RAFA import RAFA
     clf = RAFA(slidingWindow=slidingWindow, n_neighbors=n_neighbors,
                  radius_percentile=radius_percentile,
                  calib_samples=calib_samples, margin=margin,
-                 n_jobs=n_jobs, contamination=contamination, normalize=False)
+                 n_jobs=n_jobs, contamination=radius_percentile, normalize=False)
     try:
         clf.fit(data)
         return clf.decision_scores_.ravel()
