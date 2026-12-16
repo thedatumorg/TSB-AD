@@ -353,4 +353,6 @@ Optimal_Uni_algo_HP_dict = {
     'RAFA_RAW_pctRadius02': {'slidingWindow': 64, 'n_neighbors': 100, 'radius_percentile': 0.02, 'calib_samples': 1000, 'margin': 20, 'n_jobs': 1},
     'RAFA_RAW_w100_pct15': {'slidingWindow': 100, 'n_neighbors': 100, 'radius_percentile': 0.15, 'calib_samples': 1000, 'margin': 20, 'n_jobs': 1},
     'RAFA_RAW_w100': {'slidingWindow': 100, 'n_neighbors': 100, 'radius_percentile': 0.10, 'calib_samples': 1000, 'margin': 20, 'n_jobs': 1},
+    'RAFA_RAW_w200': {'slidingWindow': 200, 'n_neighbors': 100, 'radius_percentile': 0.15, 'calib_samples': 1000, 'margin': 20, 'n_jobs': 1},
+    'RAFA_RAW_w100_pct20': {'slidingWindow': 100, 'n_neighbors': 100, 'radius_percentile': 0.20, 'calib_samples': 1000, 'margin': 20, 'n_jobs': 1},
 }
