@@ -112,12 +112,25 @@ class RAFA(BaseDetector):
         return ws, 1
 
     def _window_and_zscore(self, X):
-        """Stride-1 windows (window size from ``_effective_window``), each row
-        z-scored. Returns (Z, idx) where Z has shape (M, ws) and idx =
-        np.arange(M) (window start-time IDs).
+        """Stride-1 windows, each row z-scored.
+
+        X can be:
+          - 1D array of shape (n,) for a univariate series
+          - 2D array of shape (n, d) for a multivariate series (d channels)
+
+        Returns (Z, idx) where Z has shape (M, W) for univariate input or
+        (M, d*W) for multivariate input (each d×W window flattened to a
+        d*W-length vector), and idx = window start indices.
         """
-        X = np.asarray(X, dtype=np.float64).reshape(-1)
-        n = X.shape[0]
+        X = np.asarray(X, dtype=np.float64)
+        if X.ndim == 1:
+            X = X.reshape(-1)
+            n = X.shape[0]
+            d = 1
+        elif X.ndim == 2:
+            n, d = X.shape
+        else:
+            raise ValueError(f"X must be 1D (n,) or 2D (n, d); got shape {X.shape}")
         max_window = self.slidingWindow
         min_window = min(max_window, max(16, n // 4))  # CHARM-equivalent guard
         fit = self._effective_window(n, max_window, self.n_neighbors, min_window)
@@ -139,7 +152,13 @@ class RAFA(BaseDetector):
             idx = np.arange(M)
         else:
             idx = np.arange(0, M * stride, stride)
-        Z = X[np.add.outer(idx, np.arange(ws))].copy()
+        if d == 1:
+            Z = X[np.add.outer(idx, np.arange(ws))].copy()
+        else:
+            # Multivariate: each window is (ws, d) → flatten to (ws*d,)
+            # sliding_window_view(X, ws, axis=0) → (n-ws+1, ws, d)
+            wv = np.lib.stride_tricks.sliding_window_view(X, ws, axis=0)
+            Z = wv[idx].reshape(idx.size, -1).copy()
         if self.normalize:
             for r in range(Z.shape[0]):
                 mu = Z[r].mean()
@@ -323,7 +342,8 @@ class RAFA(BaseDetector):
 
         The score range is [0, 1]; higher is more anomalous.
         """
-        M, W = Z.shape
+        M = Z.shape[0]
+        W = self.slidingWindow  # timestep units (Z may be (M, d*W) when multivariate)
         k = self.n_neighbors
         k_fetch = max(k, min(k + 2 * W + self.margin, M - 1)) if M > 1 else max(k, 1)
         s_in_r = np.zeros(M, dtype=np.float64)
@@ -402,15 +422,20 @@ class RAFA(BaseDetector):
 
         Parameters
         ----------
-        X : array-like, shape (n,)
-            The univariate series to be scored (transductive: the score is
-            computed on X itself and cached in ``decision_scores_``).
+        X : array-like, shape (n,) or (n, d)
+            The series to be scored — univariate (n,) or multivariate (n, d).
+            Transductive: the score is computed on X itself and cached in
+            ``decision_scores_`` (shape (n,)).
 
         Returns
         -------
         self
         """
-        X = np.asarray(X, dtype=np.float64).reshape(-1)
+        X = np.asarray(X, dtype=np.float64)
+        if X.ndim == 1:
+            X = X.reshape(-1)
+        elif X.ndim != 2:
+            raise ValueError(f"X must be 1D (n,) or 2D (n, d); got shape {X.shape}")
         n = X.shape[0]
         max_chunk = max(self.max_chunk, self.slidingWindow + 1)
         # ---- 1) per-chunk windowing (window-continuous) --------------- #
