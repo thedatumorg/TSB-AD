@@ -498,11 +498,13 @@ class RAFA(BaseDetector):
         return self
 
     # ------------------------------------------------------------------ #
-    def decision_function(self, X):
+    def decision_function(self, X=None):
         """Return the cached per-timestep anomaly scores.
 
         The detector is transductive: ``X`` is ignored and the scores
         computed during ``fit`` are returned (higher = more anomalous).
+        ``X`` is accepted (and ignored) so the signature matches the
+        ``BaseDetector.decision_function(X)`` API used by the benchmark.
         """
         if self.decision_scores_ is None:
             raise RuntimeError("fit() must be called before decision_function().")
