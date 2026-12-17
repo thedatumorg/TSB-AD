@@ -26,7 +26,7 @@ setup(
         'torchinfo',
         'h5py',
         'einops',
-        'numpy>=1.24.3,<2.0',
+        'numpy>=1.24.3,<3.0',
         'matplotlib>=3.7.5',
         'pandas>=2.0.3',
         'arch>=5.3.1',
