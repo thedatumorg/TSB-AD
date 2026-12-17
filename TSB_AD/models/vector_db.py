@@ -48,12 +48,6 @@ class VectorDB:
         self._collection = None
         self._stored = None
 
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        self.close()
-
     # ------------------------------------------------------------------ #
     def set_collection(self, name: str = "rafa", search_ef: int = 1024):
         """Create (or open) the HNSW collection with explicit build params.

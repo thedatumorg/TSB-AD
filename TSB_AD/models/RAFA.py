@@ -249,71 +249,6 @@ class RAFA(BaseDetector):
                        'calib_med_dist': calib_med}
         return radius
 
-    def _calibrate(self, Z, idx):
-        """Calibration distance sample (pooled squared-L2 kNN distances).
-
-        Rows are sampled on a stride-``W`` grid so every pair of sampled
-        rows is at least one window apart. Per sampled row, compute the
-        k nearest genuine (off-diagonal, non-overlapping:
-        |start_i - start_j| >= W) squared L2 distances and take the
-        percentile of the whole sample.
-
-        Overlap pairs are excluded so the radius is not deflated by the
-        stride-1 near-duplicate windows (same rule as ``_score_windows``).
-
-        Returns ``radius`` (squared L2). The ``avg_samples_in_radius``
-        baseline is measured over the full ingested collection inside
-        ``_score_windows`` with the exact same query path.
-        """
-        M = Z.shape[0]
-        W = self.slidingWindow
-        s = min(self.calib_samples, M)
-        k = self.n_neighbors
-        if s <= 1:
-            self._calib = {'radius': float('inf'), 'avg_samples_in_radius': 1.0, 'n_sample': s}
-            return float('inf'), 1.0
-        # Sample on the stride-W grid {0, W, 2W, ...}: distinct grid points
-        # are exactly W apart, so every pair of sampled rows is at least
-        # one window apart (a linspace over [0, M) can land two samples
-        # < W apart, double-counting the same neighbourhood).
-        grid = np.arange(0, M, W)
-        if grid.size <= s:
-            sel = grid
-        else:
-            sel = grid[np.unique(np.linspace(0, grid.size - 1, s).astype(int))]
-        s = sel.size
-        # No overlap pairs beyond the diagonal remain on a stride-W grid.
-        k_eff = min(k, s - 1)
-        S = Z[sel]
-        nrm = (S ** 2).sum(axis=1)
-        d2 = np.maximum(nrm[:, None] + nrm[None, :] - 2.0 * (S @ S.T), 0.0)
-        overlap = np.abs(idx[sel][:, None] - idx[sel][None, :]) < self.slidingWindow
-        d2[overlap] = np.inf  # diagonal + same-window near-duplicates
-        part = np.argpartition(d2, k_eff, axis=1)[:, :k_eff]
-        d_knn = d2[np.arange(s)[:, None], part]
-        d_knn = d_knn[np.isfinite(d_knn)]
-        if d_knn.size == 0:
-            self._calib = {'radius': float('inf'), 'avg_samples_in_radius': 1.0, 'n_sample': s}
-            return float('inf'), 1.0
-        pct = self.radius_percentile * 100  # e.g. 0.10 → P10
-        # Snap floating-point noise (duplicates z-scored from different raw
-        # values land at ~1e-14, not exactly 0) to exact zero.
-        eps = 1e-7
-        d_knn[d_knn < eps] = 0.0
-        radius = float(np.percentile(d_knn, pct))
-        # Degenerate case: the percentile lands on zero (duplicate vectors,
-        # e.g. flat sensor segments that z-score to identical rows). Fall
-        # back to the midpoint between the last zero distance and the
-        # first strictly-positive distance in the sorted sample — i.e.
-        # half of the smallest positive distance — so the radius covers
-        # the zero-distance tie cluster but no non-duplicate neighbours.
-        if radius <= 1e-9:
-            pos = d_knn[d_knn > 0]
-            radius = (float(pos[0]) if pos.size > 0 else 2.0) * 0.5
-        radius = max(radius, 1e-9)
-        self._calib = {'radius': radius, 'n_sample': s}
-        return radius
-
     # ------------------------------------------------------------------ #
     @staticmethod
     def _mutual_dedup(cand, d, W, pos=None):
@@ -475,7 +410,6 @@ class RAFA(BaseDetector):
             fill = (np.nanmax(med_dist) if np.isfinite(med_dist).any()
                     else radius)
             med_dist[nan_rows] = fill
-        self._s_in_r = s_in_r  # expose for diagnostics
         return s_in_r, med_dist  # combined into the score in fit()
 
     # ------------------------------------------------------------------ #

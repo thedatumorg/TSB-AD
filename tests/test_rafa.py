@@ -88,10 +88,10 @@ def test_calibration_matches_brute_force():
     x = np.cumsum(rng.normal(0, 1, 3000))
     d = RAFA(slidingWindow=W, n_neighbors=k, calib_samples=n_calib).fit(x)
     cal = d._calib
-    assert set(cal) == {'radius', 'avg_samples_in_radius', 'n_sample'}
+    assert set(cal) == {'radius', 'avg_samples_in_radius', 'n_sample', 'calib_med_dist'}
     M = len(x) - W + 1
-    # stride-W grid caps the sample count at ceil(M / W)
-    assert cal['n_sample'] == min(n_calib, M, (M + W - 1) // W)
+        # pooled calibration samples up to calib_samples rows
+    assert cal['n_sample'] == min(n_calib, M)
     assert np.isfinite(cal['avg_samples_in_radius']) and cal['avg_samples_in_radius'] > 0.0
 
     d2s = _knn_dist_sample(x, W, k, n_calib)  # squared-L2, same as Chroma
@@ -207,18 +207,19 @@ def test_scoring_matches_brute_force():
     k = 5
     rng = np.random.default_rng(1)
     x = np.linspace(1.0, 500.0, 1200) + 0.01 * rng.normal(0, 1, 1200)
-    d = RAFA(slidingWindow=W, n_neighbors=k, calib_samples=300).fit(x)
+    d = RAFA(slidingWindow=W, n_neighbors=k, calib_samples=300, use_knn_distance=False).fit(x)
     radius = d._calib['radius']
     expected = _brute_window_scores(x, W, k, radius, d._calib['avg_samples_in_radius'])
-    # Fold window scores onto the timeline (max over overlapping windows),
-    # exactly as RAFA.fit does.
+    # Fold window scores onto the timeline exactly as RAFA.fit does:
+    # center-join (score at window center, max-merge duplicates) +
+    # linear interpolation between centers.
     n = len(x)
     M = n - W + 1
-    exp_tl = np.zeros(n)
-    for r in range(M):
-        lo = r
-        hi = min(r + W, n)
-        exp_tl[lo:hi] = np.maximum(exp_tl[lo:hi], expected[r])
+    centers = np.clip(np.arange(M) + W // 2, 0, n - 1)
+    unique_c, inv = np.unique(centers, return_inverse=True)
+    merged = np.zeros(unique_c.size)
+    np.maximum.at(merged, inv, expected)
+    exp_tl = np.interp(np.arange(n), unique_c, merged)
     got = d.decision_scores_
     diff = np.abs(got - exp_tl)
     assert diff.max() < 0.1, f"max diff {diff.max()}"
