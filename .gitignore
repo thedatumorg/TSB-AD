@@ -38,3 +38,6 @@ scores_archive/*_scores_*/
 
 # local helper scripts, not for sharing
 scratch/
+
+# agent rules (local, never commit)
+.clinerules

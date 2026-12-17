@@ -72,10 +72,10 @@ class RAFA(BaseDetector):
         layer sweeps thresholds).
     """
 
-    def __init__(self, slidingWindow=64, n_neighbors=100,
-                 radius_percentile=0.05, calib_samples=1000,
+    def __init__(self, slidingWindow=100, n_neighbors=100,
+                 radius_percentile=0.15, calib_samples=1000,
                  margin=20, n_jobs=1, contamination=0.1, max_chunk=100_000,
-                 normalize=True, use_density=True, use_knn_distance=False):
+                 normalize=False, use_density=True, use_knn_distance=False):
         super().__init__(contamination=contamination)
         self.normalize = bool(normalize)
         # Score toggles: final score = mean of the enabled components.
@@ -484,8 +484,7 @@ class RAFA(BaseDetector):
                 calib_med = float(radius)
         calib_med = max(calib_med, 1e-12)
         self._calib['calib_med_dist'] = calib_med
-        # Density score: relative neighbour-count deficit (the original
-        # RAFA_RAW score), in [0, 1].
+        # Density score: relative neighbour-count deficit, in [0, 1].
         if avg < 1e-12:
             dens_score = np.ones_like(s_in_r)
         else:
