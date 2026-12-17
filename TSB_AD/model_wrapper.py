@@ -7,7 +7,7 @@ from sklearn.preprocessing import MinMaxScaler
 from .utils.slidingWindows import find_length_rank
 
 Unsupervise_AD_Pool = ['FFT', 'SR', 'NORMA', 'Series2Graph', 'Sub_IForest', 'IForest', 'LOF', 'Sub_LOF', 'POLY', 'MatrixProfile', 'Sub_PCA', 'PCA', 'HBOS',
-                        'Sub_HBOS', 'KNN', 'Sub_KNN','KMeansAD', 'KMeansAD_U', 'KShapeAD', 'COPOD', 'CBLOF', 'COF', 'EIF', 'RobustPCA', 'MMPAD', 'Lag_Llama', 'TimesFM', 'Chronos', 'MOMENT_ZS', 'TSPulse_ZS', 'Time_RCD', 'HSF_U', 'HSF_Causal', 'RAFA_ZS', 'RAFA_RAW', 'RAFA_RAW_pctRadius05', 'RAFA_RAW_pctRadius02', 'RAFA_RAW_w100', 'RAFA_RAW_w100_pct15', 'RAFA_RAW_w200', 'RAFA_RAW_w100_pct20', 'RAFA_RAW_w100_knnDist', 'RAFA_RAW_w100_distBoth']
+                        'Sub_HBOS', 'KNN', 'Sub_KNN','KMeansAD', 'KMeansAD_U', 'KShapeAD', 'COPOD', 'CBLOF', 'COF', 'EIF', 'RobustPCA', 'MMPAD', 'Lag_Llama', 'TimesFM', 'Chronos', 'MOMENT_ZS', 'TSPulse_ZS', 'Time_RCD', 'HSF_U', 'HSF_Causal', 'RAFA_ZS', 'RAFA_RAW', 'RAFA_RAW_pctRadius05', 'RAFA_RAW_pctRadius02', 'RAFA_RAW_w100', 'RAFA_RAW_w100_pct15', 'RAFA_RAW_w200', 'RAFA_RAW_w100_pct20', 'RAFA_RAW_w100_knnDist', 'RAFA_RAW_w100_distBoth', 'RAFA_RAW_w100_density']
 Semisupervise_AD_Pool = ['Left_STAMPi', 'SAND', 'MCD', 'Sub_MCD', 'OCSVM', 'Sub_OCSVM', 'AutoEncoder', 'CNN', 'LSTMAD', 'TranAD', 'USAD', 'OmniAnomaly', 'PatchTST',
                         'AnomalyTransformer', 'TimesNet', 'FITS', 'Donut', 'OFA', 'MOMENT_FT', 'M2N2', 'TSPulse_FT', 'xLSTMAD', 'CHARM', 'StreamVAE', 'HSF', 'PaAno_PAI', 'SHADE', 'TimeRCD_MAFT', 'AxonAD', 'VERITY_AD', 'Syntropic']
 
@@ -365,6 +365,25 @@ def run_RAFA_RAW_w100_distBoth(data, slidingWindow=100, n_neighbors=100,
                    use_density=True, use_knn_distance=True):
     """RAFA_RAW (normalize=False), slidingWindow=100, BOTH scores enabled:
     final score = mean(density, knn-distance) (see RAFA toggles)."""
+    from .models.RAFA import RAFA
+    clf = RAFA(slidingWindow=slidingWindow, n_neighbors=n_neighbors,
+                 radius_percentile=radius_percentile,
+                 calib_samples=calib_samples, margin=margin,
+                 n_jobs=n_jobs, contamination=contamination, normalize=False,
+                 use_density=use_density, use_knn_distance=use_knn_distance)
+    try:
+        clf.fit(data)
+        return clf.decision_scores_.ravel()
+    finally:
+        clf.close()
+
+def run_RAFA_RAW_w100_density(data, slidingWindow=100, n_neighbors=100,
+                   radius_percentile=0.15, calib_samples=1000,
+                   margin=20, n_jobs=1, contamination=0.1,
+                   use_density=True, use_knn_distance=False):
+    """RAFA_RAW (normalize=False), slidingWindow=100, DENSITY score only:
+    score = ReLU(1 - count_in_radius / avg_count_in_radius)
+    (knn-distance component explicitly off)."""
     from .models.RAFA import RAFA
     clf = RAFA(slidingWindow=slidingWindow, n_neighbors=n_neighbors,
                  radius_percentile=radius_percentile,
