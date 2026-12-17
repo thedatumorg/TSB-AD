@@ -14,7 +14,6 @@ dist/
 
 # environment & downloaded data (never commit)
 .venv/
-venv/
 Datasets/TSB-AD-U/
 Datasets/TSB-AD-M/
 *.zip
@@ -34,7 +33,6 @@ status.md
 experiments.md
 REVIEW_RAFA.md
 eval_results/metrics/RAFA_per_file.csv
-scores_archive/*_scores_*/
 
 # local helper scripts, not for sharing
 scratch/
