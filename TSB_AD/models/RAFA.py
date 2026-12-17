@@ -240,12 +240,11 @@ class RAFA(BaseDetector):
             per_sample_meds = []
             for d2, m in d2_blocks:
                 in_r = np.isfinite(d2) & (d2 <= radius)
-                mask = in_r.any(axis=1)
-                if not mask.any():
-                    continue
-                per_sample_meds.append(np.median(d2[mask], axis=1))
+                rows = np.nonzero(in_r.any(axis=1))[0]
+                for r in rows:
+                    per_sample_meds.append(float(np.median(d2[r][in_r[r]])))
             if per_sample_meds:
-                calib_med = float(np.median(np.concatenate(per_sample_meds)))
+                calib_med = float(np.median(per_sample_meds))
         self._calib = {'radius': radius, 'n_sample': s_target,
                        'calib_med_dist': calib_med}
         return radius
