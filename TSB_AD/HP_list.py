@@ -154,6 +154,7 @@ Optimal_Multi_algo_HP_dict = {
     'AxonAD': {'win_size': 100, 'd_model': 128, 'num_heads': 8, 'lr': 0.0005, 'kl_tail_k': 10, 'forecast_steps': 1},
     'TiFAD': {'max_len': 10192},
     'TiFAD_ZS': {'max_len': 10192},
+    'TopoVoid_02B_Acoustic': {},
 }
 
 
@@ -364,4 +365,5 @@ Optimal_Uni_algo_HP_dict = {
     'DualRefKNN': {'k': 3, 'max_ref': 10000, 'shape_len': 32, 'device': None},
     'TiFAD': {'max_len': 10192},
     'TiFAD_ZS': {'max_len': 10192},
+    'TopoVoid_02B_Acoustic': {},
 }
