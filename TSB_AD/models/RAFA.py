@@ -283,8 +283,9 @@ class RAFA(BaseDetector):
         k = self.n_neighbors
         k_fetch = max(k, min(k + 2 * W + self.margin, M - 1)) if M > 1 else max(k, 1)
         s_in_r = np.zeros(M, dtype=np.float64)
-        med_dist = np.full(M, np.nan)  # median squared-L2 dist of in-radius
-        # genuine neighbours (kNN-distance score; NaN -> filled at the end)
+        med_dist = np.full(M, radius)  # median squared-L2 dist of in-radius
+        # genuine neighbours (kNN-distance score); rows with no genuine
+        # neighbour keep the radius itself (max in-radius distance).
         resolved = np.zeros(M, dtype=bool)
         best = {}  # row -> (cand, d): last successful Chroma candidates for
         # rows awaiting a larger-k re-query (top-k truncated inside radius)
@@ -362,10 +363,6 @@ class RAFA(BaseDetector):
         # (HNSW fetch + genuine/overlap filter + radius filter). Using the
         # collection mean (not a separate sampled estimate) keeps calibration
         # and scoring fully consistent.
-        # Isolated rows (no genuine neighbour at all): assign the radius
-        # itself — the maximum distance at which a neighbour would still
-        # have been counted in-radius — instead of an arbitrary chunk max.
-        med_dist[~np.isfinite(med_dist)] = radius
         return s_in_r, med_dist  # combined into the score in fit()
 
     # ------------------------------------------------------------------ #
