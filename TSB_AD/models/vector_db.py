@@ -82,8 +82,17 @@ class VectorDB:
             more than one chunk.
         batch_size : int
             Rows per Chroma ``add`` call.
+
+        Notes
+        -----
+        Every row is jittered with tiny zero-mean noise (std 1e-5).  This
+        jitter is to give stability to the Chroma HNSW index: exact
+        duplicates and repetitive patterns can make searches fail, and the
+        noise breaks those ties without measurably affecting kNN results.
         """
         Z = np.atleast_2d(np.ascontiguousarray(Z, dtype=np.float32))
+        rng = np.random.default_rng(0)
+        Z = Z + rng.normal(0.0, 1e-5, size=Z.shape).astype(np.float32)
         M = Z.shape[0]
         if ids is None:
             ids = [str(i) for i in range(M)]
@@ -151,14 +160,37 @@ class VectorDB:
                     if attempt < max_retries - 1:
                         time.sleep(retry_sleep * (attempt + 1))
             if result is None:
-                raise RuntimeError(
-                    f"Chroma HNSW query failed after {max_retries} attempts "
-                    f"(batch rows {s}:{e} of {M}, collection size {count}, "
-                    f"k_fetch={k_fetch}): {last_exc!r}. "
-                    "This usually means the HNSW index is still being built "
-                    "or was left fragmented in the persistence directory; "
-                    "re-run the series or wipe the temp DB dir."
-                ) from last_exc
+                # hnswlib can fail to fill k results on duplicate-heavy
+                # collections ("Cannot return the results in a contigious
+                # 2D array. Probably ef or M is too small").  Rather than
+                # abort the series, fall back to an exact brute-force top-k
+                # for this batch (numpy; at least as accurate as HNSW).
+                print(
+                    f"[vector_db] HNSW query failed for batch rows {s}:{e} "
+                    f"of {M} (collection size {count}, k={k_fetch}); "
+                    "falling back to exact top-k.",
+                    flush=True,
+                )
+                got = self._collection.get(include=["embeddings"])
+                eids = got["ids"]
+                E = np.asarray(got["embeddings"], dtype=np.float64)
+                Zb = Z[s:e]
+                k_fb = max(1, min(k_fetch, E.shape[0]))
+                a = (Zb ** 2).sum(axis=1)
+                b = (E ** 2).sum(axis=1)
+                D = a[:, None] + b[None, :] - 2.0 * (Zb @ E.T)
+                np.maximum(D, 0.0, out=D)
+                kth = max(k_fb - 1, 0)
+                part = np.argpartition(D, kth=kth, axis=1)[:, :k_fb]
+                rows = np.arange(D.shape[0])[:, None]
+                sel = D[rows, part]
+                order = np.argsort(sel, axis=1, kind="stable")
+                sel = sel[rows, order]
+                part = part[rows, order]
+                result = {
+                    "ids": [[str(eids[i]) for i in row] for row in part],
+                    "distances": [list(map(float, row)) for row in sel],
+                }
             for r in range(e - s):
                 row = s + r
                 n_ids = result["ids"][r]
