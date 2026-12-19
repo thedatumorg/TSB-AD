@@ -68,7 +68,10 @@ if __name__ == '__main__':
         if args.AD_Name in Semisupervise_AD_Pool:
             output = run_Semisupervise_AD(args.AD_Name, data_train, data, **Optimal_Det_HP)
         elif args.AD_Name in Unsupervise_AD_Pool:
-            output = run_Unsupervise_AD(args.AD_Name, data, **Optimal_Det_HP)
+            detector_hp = Optimal_Det_HP
+            if args.AD_Name == 'Relay':
+                detector_hp = dict(Optimal_Det_HP, columns=df.columns[:-1], dataset=filename.split('_')[1])
+            output = run_Unsupervise_AD(args.AD_Name, data, **detector_hp)
         else:
             raise Exception(f"{args.AD_Name} is not defined")
 

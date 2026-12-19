@@ -110,6 +110,7 @@ Multi_algo_HP_dict = {
 
 
 Optimal_Multi_algo_HP_dict = {
+    'Relay': {},
     'IForest': {'n_estimators': 25, 'max_features': 0.8},
     'LOF': {'n_neighbors': 50, 'metric': 'euclidean'},    
     'PCA': {'n_components': 0.25},        
