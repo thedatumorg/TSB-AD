@@ -373,3 +373,16 @@ Optimal_Uni_algo_HP_dict = {
     'PrismAD': {},
     'NeuroPrism': {'seed': 2024},
 }
+
+Uni_algo_HP_dict['VETime'] = {
+    'variant': ['U'], 'win_size': [15008],
+}
+Optimal_Uni_algo_HP_dict['VETime'] = {
+    'variant': 'U', 'win_size': 15008,
+}
+Multi_algo_HP_dict['VETime'] = {
+    'variant': ['M'], 'win_size': [5000], 'max_tokens': [2048],
+}
+Optimal_Multi_algo_HP_dict['VETime'] = {
+    'variant': 'M', 'win_size': 5000, 'max_tokens': 2048,
+}

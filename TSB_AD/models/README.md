@@ -37,3 +37,8 @@ If you want to use [xLSTMAD](https://github.com/Nyderx/xlstmad), please install 
 lightning>=2.5.6
 xlstm>=2.0.5
 ```
+
+If you want to use [VETime](https://github.com/yyyangcoder/VETime), please install the following
+```bash
+pip install torch==2.6.0 torchvision==0.21.0 timm==0.9.12 statsmodels==0.14.4
+```
