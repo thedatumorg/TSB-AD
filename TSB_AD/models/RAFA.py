@@ -209,8 +209,7 @@ class RAFA(BaseDetector):
         # (and if the radius is 0, the pool is all zeros, still <= radius).
         dists = np.concatenate(dist_pool)
         med_dist = float(np.median(dists[dists <= radius]))
-        self._calib = {'radius': radius, 'n_sample': s_target,
-                       'calib_med_dist': med_dist}
+        self._calib = {'radius': radius, 'n_sample': s_target}
         return radius, med_dist
 
 
@@ -257,7 +256,13 @@ class RAFA(BaseDetector):
         M = Z.shape[0]
         W = self.slidingWindow  # timestep units (Z may be (M, d*W) when multivariate)
         k = self.n_neighbors
-        k_fetch = max(k, min(k + 2 * W + self.margin, M - 1)) if M > 1 else max(k, 1)
+        # Cap the fetch at the same percentage of the collection the radius
+        # covers (radius = P{radius_percentile} of kNN distances -> at most
+        # that fraction of rows can lie in-radius in a well-spread series):
+        # no need — and no HNSW risk — to fetch beyond it.
+        k_cap = max(1, int(self.radius_percentile * M))
+        k_max = min(M - 1, k_cap) if M > 1 else 1
+        k_fetch = max(1, min(k + 2 * W + self.margin, k_max)) if M > 1 else max(k, 1)
         s_in_r = np.zeros(M, dtype=np.float64)
         med_dist = np.full(M, radius)  # median squared-L2 dist of in-radius
         # genuine neighbours (kNN-distance score); rows with no genuine
@@ -270,7 +275,6 @@ class RAFA(BaseDetector):
             todo = np.where(~resolved)[0]
             if todo.size == 0:
                 break
-            k_max = M - 1 if M > 1 else 1
             if cur_k >= k_max:
                 # No room to grow k: commit the rows' last successful
                 # Chroma candidates below.
@@ -317,11 +321,11 @@ class RAFA(BaseDetector):
             if len(best) == 0:
                 break
             if cur_k >= k_max:
-                # Exhausted the doubling room (k == collection size - 1 is
-                # the largest meaningful fetch); commit the pending rows'
+                # Exhausted the doubling room (k capped at the radius
+                # percentile of the collection); commit the pending rows'
                 # last successful Chroma candidates below.
                 break
-            cur_k = min(cur_k * 2, M)
+            cur_k = min(cur_k * 2, k_max)
         # Commit any rows whose last successful Chroma fetch was truncated
         # (all returned candidates inside the radius) instead of leaving
         # them at the zero score. Since the fetched count <= the true
@@ -423,7 +427,6 @@ class RAFA(BaseDetector):
         # kNN-distance baseline: median of the pooled calibration distances
         # within the radius (computed in _calibrate_pooled).
         calib_med = max(calib_med, 1e-12)
-        self._calib['calib_med_dist'] = calib_med
         # Density score: relative neighbour-count deficit.
         if avg < 1e-12:
             dens_score = np.ones_like(s_in_r)
