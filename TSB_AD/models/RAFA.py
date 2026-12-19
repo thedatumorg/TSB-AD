@@ -356,10 +356,10 @@ class RAFA(BaseDetector):
             cur_k = min(cur_k * 2, M)
         # Commit any rows whose last successful Chroma fetch was truncated
         # (all returned candidates inside the radius) instead of leaving
-        # them at the zero score: the truncation only over-estimates the
-        # in-radius count for these rows, so committing their last fetched
-        # candidates under-estimates it — a conservative, Chroma-only
-        # resolution.
+        # them at the zero score. Since the fetched count <= the true
+        # in-radius count, committing it over-estimates the score for these
+        # rows (biased toward anomalous) — a conservative resolution that
+        # keeps the whole pass Chroma-only.
         for i, (cand, d) in best.items():
             in_r = d <= radius
             s_in_r[i] = float(in_r.sum())
