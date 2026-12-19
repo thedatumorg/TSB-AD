@@ -217,13 +217,12 @@ class RAFA(BaseDetector):
 
     # ------------------------------------------------------------------ #
     @staticmethod
-    def _mutual_dedup(cand, d, W, pos=None):
+    def _mutual_dedup(cand, d, W):
         """Keep a mutually W-separated subset of candidate rows.
 
-        ``pos`` holds the GLOBAL series positions of the candidates (the
-        same array used by the genuine filter). When ``pos`` is given it is
-        used for the W-separation test; otherwise the candidate values
-        themselves are assumed to already be the positions.
+        ``cand`` holds the candidates' GLOBAL series positions (they are
+        the ingestion IDs), so the values themselves are used for the
+        W-separation test.
 
         The genuine filter only ensures each candidate is >= W away from
         the *query* row; it does NOT separate candidates from each other.
@@ -239,11 +238,10 @@ class RAFA(BaseDetector):
         n = cand.size
         if n <= 1:
             return cand, d
-        pos_arr = pos if pos is not None else cand
         order = np.argsort(d, kind="stable")
         c = cand[order]
         dd = d[order]
-        p = pos_arr[order]
+        p = c
         # Greedy with sorted-list membership check
         kept_c = []  # accepted positions (sorted insert)
         keep_mask = np.zeros(n, dtype=bool)
