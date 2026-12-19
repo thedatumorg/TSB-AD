@@ -204,14 +204,11 @@ class RAFA(BaseDetector):
             radius = (float(pos[0]) if pos.size > 0 else 1e-9) * 0.5
         radius = max(radius, 1e-9)
         # kNN-distance baseline: median of ALL pooled calibration distances
-        # that fall within the radius (single vectorized pass, no second
-        # loop). If none do, fall back to the median of all pooled distances.
-        dists = np.concatenate(dist_pool) if dist_pool else d_knn
-        in_r = dists[dists <= radius]
-        if in_r.size:
-            med_dist = float(np.median(in_r))
-        else:
-            med_dist = float(np.median(dists))
+        # within the radius. Always non-empty: the radius is the P15
+        # percentile of these very distances, so ~15% of the pool is <= it
+        # (and if the radius is 0, the pool is all zeros, still <= radius).
+        dists = np.concatenate(dist_pool)
+        med_dist = float(np.median(dists[dists <= radius]))
         self._calib = {'radius': radius, 'n_sample': s_target,
                        'calib_med_dist': med_dist}
         return radius, med_dist
