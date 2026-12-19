@@ -141,8 +141,6 @@ class RAFA(BaseDetector):
                 # Univariate passed as (n, 1): treat as a 1D series so the
                 # windowing below yields (M, ws) rows, not (M, ws, 1).
                 X = X.reshape(-1)
-                n = X.shape[0]
-                d = 1
         else:
             raise ValueError(f"X must be 1D (n,) or 2D (n, d); got shape {X.shape}")
         max_window = self.slidingWindow
