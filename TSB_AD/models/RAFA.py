@@ -302,24 +302,16 @@ class RAFA(BaseDetector):
             try:
                 ids, dists = self._db.query_batch(Z[todo], k_cur)
             except Exception as exc:
-                # Chroma/HNSW failed (e.g. "Cannot return the results in a
-                # contiguous 2D array" when k is a large fraction of the
-                # collection). Do NOT retry or bypass Chroma: report why it
-                # failed and keep the last successful Chroma candidates for
-                # the affected rows (committed below).
-                print(f"[RAFA] Chroma kNN query failed "
-                      f"(k={k_cur}, M={M}, {len(todo)} rows): {exc!r}; "
-                      f"keeping last successful Chroma candidates.")
-                break
+                raise RuntimeError(
+                    f"RAFA: Chroma kNN query failed "
+                    f"(k={k_cur}, M={M}, {len(todo)} rows)") from exc
             for j, i in enumerate(todo):
                 cand = ids[j]
                 d = dists[j]
-                mask = (cand >= 0) & np.isfinite(d)
-                cand = cand[mask]
-                d = d[mask]
                 if cand.size == 0:
-                    resolved[i] = True
-                    continue
+                    raise RuntimeError(
+                        "RAFA: Chroma returned no candidates for this "
+                        "query — the collection appears to be empty.")
                 # Candidate IDs ARE the global window positions (ingested
                 # with gidx), so no local-row lookup is needed.
                 genuine = (cand != gidx[i]) & (np.abs(cand - gidx[i]) >= W)
