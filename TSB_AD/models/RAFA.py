@@ -178,8 +178,7 @@ class RAFA(BaseDetector):
             S = Z[sel]
             nrm = (S ** 2).sum(axis=1)
             d2 = np.maximum(nrm[:, None] + nrm[None, :] - 2.0 * (S @ S.T), 0.0)
-            overlap = np.abs(idx[sel][:, None] - idx[sel][None, :]) < W
-            d2[overlap] = np.inf
+            np.fill_diagonal(d2, np.inf)  # self-pair; grid spacing >= W
             part = np.argpartition(d2, k_eff, axis=1)[:, :k_eff]
             d = d2[np.arange(m)[:, None], part]
             d = d[np.isfinite(d)]
