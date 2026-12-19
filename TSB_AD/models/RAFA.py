@@ -156,7 +156,7 @@ class RAFA(BaseDetector):
         return Z.astype(np.float64, copy=False), idx
 
     # ------------------------------------------------------------------ #
-    def _calibrate_pooled(self, Z_list, idx_list):
+    def _calibrate_pooled(self, Z_list):
         """Calibrate the radius from samples drawn across ALL chunks of the
         series (the radius is one global value, not per-chunk).
 
@@ -169,7 +169,7 @@ class RAFA(BaseDetector):
         per = max(2, s_target // max(len(Z_list), 1))
         parts = []    # pooled genuine kNN distances (radius estimation)
         dist_pool = []  # all finite genuine squared-L2 distances (median)
-        for Z, idx in zip(Z_list, idx_list):
+        for Z in Z_list:
             M = Z.shape[0]
             grid = np.arange(0, M, W)
             m = min(per, grid.size)
@@ -465,8 +465,7 @@ class RAFA(BaseDetector):
         run_id = uuid.uuid4().hex[:8]
         # (n < 2W already raised above, so pooled calibration always has
         # at least one genuine (W-separated) neighbour pair to work with.)
-        radius, calib_med = self._calibrate_pooled([c[1] for c in chunks],
-                                                   [c[2] for c in chunks])
+        radius, calib_med = self._calibrate_pooled([c[1] for c in chunks])
         # ---- 3) per-chunk scoring with isolated vector DBs -------------- #
         s_in_r_parts = []
         med_dist_parts = []
