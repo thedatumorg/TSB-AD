@@ -1,12 +1,12 @@
-"""Chroma-backed vector database for z-scored time-series windows.
+"""Chroma-backed vector database for raw time-series windows.
 
 Provides index-based ID ingestion and batched kNN queries returning only
 neighbour IDs and squared L2 distances.  Distances are squared L2 as
 returned by Chroma's ``hnsw:space="l2"`` — convert at the call site:
 ``rms = sqrt(max(d2, 0) / W)``.
 
-The caller is responsible for z-scoring rows before calling ``ingest``
-and ``query_batch`` so that both sides see the same geometry.
+Both ``ingest`` and ``query_batch`` receive raw window vectors in the
+same units, so no transform is applied here.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ from chromadb.config import Settings
 
 
 class VectorDB:
-    """Chroma-based vector store for z-scored time-series windows.
+    """Chroma-based vector store for raw time-series windows.
 
     Parameters
     ----------
@@ -45,7 +45,7 @@ class VectorDB:
         self._collection = None
 
     # ------------------------------------------------------------------ #
-    def set_collection(self, name: str = "rafa", search_ef: int = 1024):
+    def set_collection(self, name: str = "rafa", search_ef: int = 4096):
         """Create (or open) the HNSW collection with explicit build params.
 
         Parameters
@@ -68,14 +68,14 @@ class VectorDB:
 
     # ------------------------------------------------------------------ #
     def ingest(self, Z: np.ndarray, batch_size: int = 2000):
-        """Add already-z-scored windows to the collection.
+        """Add raw windows to the collection.
 
         Row *i* gets ID ``str(i)`` (= its start-time index).
 
         Parameters
         ----------
         Z : (M, W) float array
-            Already z-scored window vectors (per-row zero mean, unit var).
+            Raw window vectors (no transform applied).
         batch_size : int
             Rows per Chroma ``add`` call.
         """
@@ -98,7 +98,7 @@ class VectorDB:
         Parameters
         ----------
         Z : (M, W) float array
-            Already z-scored query vectors (same transform as ingest).
+            Raw query vectors (same units as ingest).
         k_fetch : int
             Number of neighbours to retrieve.
         batch_size : int
