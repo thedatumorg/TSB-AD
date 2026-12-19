@@ -230,7 +230,7 @@ def run_RAFA_densityonly(data, slidingWindow=100, n_neighbors=100,
     clf = RAFA(slidingWindow=slidingWindow, n_neighbors=n_neighbors,
                  radius_percentile=radius_percentile,
                  calib_samples=calib_samples, margin=margin,
-                 n_jobs=n_jobs, contamination=contamination, normalize=False,
+                 n_jobs=n_jobs, contamination=contamination,
                  use_density=use_density, use_knn_distance=use_knn_distance)
     try:
         clf.fit(data)
@@ -249,7 +249,7 @@ def run_RAFA_distanceonly(data, slidingWindow=100, n_neighbors=100,
     clf = RAFA(slidingWindow=slidingWindow, n_neighbors=n_neighbors,
                  radius_percentile=radius_percentile,
                  calib_samples=calib_samples, margin=margin,
-                 n_jobs=n_jobs, contamination=contamination, normalize=False,
+                 n_jobs=n_jobs, contamination=contamination,
                  use_density=use_density, use_knn_distance=use_knn_distance)
     try:
         clf.fit(data)
@@ -268,7 +268,7 @@ def run_RAFA_both(data, slidingWindow=100, n_neighbors=100,
     clf = RAFA(slidingWindow=slidingWindow, n_neighbors=n_neighbors,
                  radius_percentile=radius_percentile,
                  calib_samples=calib_samples, margin=margin,
-                 n_jobs=n_jobs, contamination=contamination, normalize=False,
+                 n_jobs=n_jobs, contamination=contamination,
                  use_density=use_density, use_knn_distance=use_knn_distance)
     try:
         clf.fit(data)

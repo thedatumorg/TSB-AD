@@ -1,6 +1,6 @@
 """RAFA v3 — Self-Reference Sparsity Detector (Chroma-backed).
 
-A window is anomalous if the region around it, in z-scored window space,
+A window is anomalous if the region around it, in raw window space,
 is sparse: none (or few) of its nearest neighbours lie within the
 calibrated "normal" radius.
 
@@ -30,7 +30,7 @@ remaining genuine neighbours:
 
 Notes
 -----
-- All windows are z-scored per-window and indexed at stride 1; row index
+- All windows are raw (un-normalized) and indexed at stride 1; row index
   = window start-time ID, which enables trivial-match filtering.
 - The detector is transductive: ``X`` in ``decision_function`` is ignored.
 """
@@ -75,9 +75,8 @@ class RAFA(BaseDetector):
     def __init__(self, slidingWindow=100, n_neighbors=100,
                  radius_percentile=0.15, calib_samples=1000,
                  margin=20, n_jobs=1, contamination=0.1, max_chunk=100_000,
-                 normalize=False, use_density=True, use_knn_distance=False):
+                 use_density=True, use_knn_distance=False):
         super().__init__(contamination=contamination)
-        self.normalize = bool(normalize)
         # Score toggles: final score = mean of the enabled components.
         #   use_density       -> ReLU(1 - count_in_radius / avg_count_in_radius)
         #   use_knn_distance  -> ReLU(median_dist_in_radius / calib_median_dist - 1)
@@ -98,29 +97,8 @@ class RAFA(BaseDetector):
         self._calib = None
         self.decision_scores_ = None
 
-    # ------------------------------------------------------------------ #
-    @staticmethod
-    def _effective_window(length, max_window, k, min_window):
-        """Shrink the window (and, if needed, widen the stride) so a series
-        of `length` yields enough windows for kNN. Returns (window, stride),
-        or None if too short.
-
-        Same convention as benchmark_exp/Run_CHARM.py so the window layout is
-        fair across detectors.
-        """
-        if length < min_window:
-            return None
-        min_windows = max(2 * k, 10)
-        ws = min(max_window, length - (min_windows - 1))
-        if ws >= min_window:
-            return ws, 1
-        ws = min(max_window, length)
-        if length - ws + 1 >= min_windows:
-            return ws, max(1, (length - ws) // (min_windows - 1))
-        return ws, 1
-
-    def _window_and_zscore(self, X):
-        """Stride-1 windows, each row z-scored.
+    def _make_windows(self, X):
+        """Stride-1 windows of the raw series (no normalization).
 
         X can be:
           - 1D array of shape (n,) for a univariate series
@@ -143,14 +121,15 @@ class RAFA(BaseDetector):
                 X = X.reshape(-1)
         else:
             raise ValueError(f"X must be 1D (n,) or 2D (n, d); got shape {X.shape}")
-        max_window = self.slidingWindow
-        min_window = min(max_window, n // 4)  # CHARM-equivalent guard
-        fit = self._effective_window(n, max_window, self.n_neighbors, min_window)
-        if fit is None:
+        # FIXED window: always self.slidingWindow (a class attribute). Never
+        # recomputed per call — ingestion and inference must use the SAME
+        # window width or the kNN distance scores become inconsistent.
+        ws = self.slidingWindow
+        if n < ws:
             raise ValueError(
-                f"series length {n} is too short for RAFA windowing")
-        ws, stride = fit
-        M = (n - ws) // stride + 1
+                f"series length {n} is too short for RAFA window size {ws}")
+        stride = 1  # stride-1 windows (subsampled to max_rows below if long)
+        M = n - ws + 1
         # Keep the per-chunk collection small (HNSW + exact passes scale
         # with this): subsample the stride-1 starts to at most ~4000 rows,
         # spanning the whole chunk so every region of the timeline is
@@ -171,16 +150,8 @@ class RAFA(BaseDetector):
             # sliding_window_view(X, ws, axis=0) → (n-ws+1, ws, d)
             wv = np.lib.stride_tricks.sliding_window_view(X, ws, axis=0)
             Z = wv[idx].reshape(idx.size, -1).copy()
-        if self.normalize:
-            for r in range(Z.shape[0]):
-                mu = Z[r].mean()
-                sd = Z[r].std()
-                # Zero-variance windows: keep the centered row (row - mu) — for a
-                # truly flat window this is 0, but near-constant windows keep
-                # their residual shape instead of being flattened to all-zeros.
-                Z[r] = Z[r] - mu if sd < 1e-12 else (Z[r] - mu) / sd
-        # else: raw (un-normalized) window rows — calibration and scoring
-        # both operate on the un-normalized values.
+        # Raw (un-normalized) window rows — calibration and scoring both
+        # operate on the raw values.
         return Z.astype(np.float64, copy=False), idx
 
     # ------------------------------------------------------------------ #
@@ -371,9 +342,20 @@ class RAFA(BaseDetector):
         # HNSW path (exclude self, exclude overlap |i-j| < W, d <= radius).
         if len(need_more):
             idx = np.asarray(need_more, dtype=np.int64)
-            full_k = max(M, int(self._db._collection.count()))
-            full_ids, full_d2 = self._db.query_batch(
-                Z[idx], k_fetch=full_k, batch_size=min(256, len(idx)))
+            # EXACT full-collection kNN in numpy. Chroma/HNSW cannot
+            # reliably return k close to the collection size (hnswlib
+            # raises "Cannot return the results in a contiguous 2D array"),
+            # and the collection holds exactly this chunk's M rows with ids
+            # 0..M-1, so a direct pairwise computation is exact. Distances
+            # are plain L2 (== Chroma "hnsw:space=l2" units) so they stay
+            # comparable to the HNSW-path distances and the radius.
+            S = Z[idx].astype(np.float32)
+            Zf = Z.astype(np.float32)
+            nrm_q = (S ** 2).sum(axis=1, keepdims=True)
+            nrm_db = (Zf ** 2).sum(axis=1)
+            d2 = np.maximum(nrm_q + nrm_db[None, :] - 2.0 * (S @ Zf.T), 0.0)
+            full_ids = np.tile(np.arange(M, dtype=np.int64), (idx.size, 1))
+            full_d2 = np.sqrt(d2)
             ar = np.arange(M)[None, :]
             valid = (idx[:, None] != ar) & (np.abs(idx[:, None] - ar) >= W)
             d2 = np.where(valid & np.isfinite(full_d2),
@@ -440,7 +422,7 @@ class RAFA(BaseDetector):
         chunks = []  # (offset, Z_chunk, idx_local)
         for start in starts:
             seg = X[start:min(start + max_chunk, n)]
-            Zc, idxc = self._window_and_zscore(seg)
+            Zc, idxc = self._make_windows(seg)
             chunks.append((start, Zc, idxc))
         # ---- 2) global radius (samples drawn across ALL chunks) -------- #
         radius = self._calibrate_pooled([c[1] for c in chunks],
