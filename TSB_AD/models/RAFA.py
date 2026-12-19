@@ -73,7 +73,7 @@ class RAFA(BaseDetector):
     """
 
     def __init__(self, slidingWindow=100, n_neighbors=100,
-                 radius_percentile=0.15, calib_samples=1000,
+                 radius_percentile=0.50, calib_samples=1000,
                  margin=20, n_jobs=1, contamination=0.1, max_chunk=100_000,
                  use_density=True, use_knn_distance=False):
         super().__init__(contamination=contamination)
@@ -204,8 +204,8 @@ class RAFA(BaseDetector):
             radius = (float(pos[0]) if pos.size > 0 else 1e-9) * 0.5
         radius = max(radius, 1e-9)
         # kNN-distance baseline: median of ALL pooled calibration distances
-        # within the radius. Always non-empty: the radius is the P15
-        # percentile of these very distances, so ~15% of the pool is <= it
+        # within the radius. Always non-empty: the radius is a percentile
+        # of these very distances, so a fixed share of the pool is <= it
         # (and if the radius is 0, the pool is all zeros, still <= radius).
         dists = np.concatenate(dist_pool)
         med_dist = float(np.median(dists[dists <= radius]))

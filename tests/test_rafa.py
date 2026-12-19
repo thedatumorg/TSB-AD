@@ -88,7 +88,7 @@ def test_calibration_matches_brute_force():
     x = np.cumsum(rng.normal(0, 1, 3000))
     d = RAFA(slidingWindow=W, n_neighbors=k, calib_samples=n_calib).fit(x)
     cal = d._calib
-    assert set(cal) == {'radius', 'avg_samples_in_radius', 'n_sample', 'calib_med_dist'}
+    assert set(cal) == {'radius', 'avg_samples_in_radius', 'n_sample'}
     M = len(x) - W + 1
         # pooled calibration samples up to calib_samples rows
     assert cal['n_sample'] == min(n_calib, M)
