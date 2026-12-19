@@ -366,37 +366,31 @@ class RAFA(BaseDetector):
                 break
             cur_k = min(cur_k * 2, M)
         # HNSW is approximate: rows whose full top-k fit inside the radius
-        # were still left unresolved (truncated). Resolve them EXACTLY over
-        # this chunk's ingested collection (bounded by max_chunk, so the
-        # O(M_chunk * M) pass is cheap), with the same validity rules as the
+        # were still left unresolved (truncated). Resolve them by re-querying
+        # Chroma with k = the whole collection: HNSW returns the same
+        # deterministic top-k prefix, so a full-collection fetch is an exact
+        # kNN over the ingested chunk, with the same validity rules as the
         # HNSW path (exclude self, exclude overlap |i-j| < W, d <= radius).
-        stored = self._db._stored
-        if stored is not None and len(need_more):
-            stored = stored[0]
+        if len(need_more):
             idx = np.asarray(need_more, dtype=np.int64)
-            n_rows = stored.shape[0]
-            sq_stored = (stored ** 2).sum(1)  # (n_rows,)
-            chunk_size = max(200, min(4000, 4_000_000 // max(n_rows, 1)))
-            for start in range(0, len(idx), chunk_size):
-                c = idx[start:start + chunk_size]
-                d2 = (sq_stored[None, :] + (Z[c] ** 2).sum(1)[:, None]
-                      - 2.0 * (Z[c] @ stored.T))
-                ar = np.arange(n_rows)[None, :]
-                valid = (c[:, None] != ar) & (np.abs(c[:, None] - ar) >= W)
-                d2 = np.where(valid, np.maximum(d2, 0.0), np.inf)
-                in_r = d2 <= radius
-                s_in_r[c] = in_r.sum(axis=1).astype(np.float64)
-                # Median in-radius distance per row; NaN where a row had
-                # no genuine in-radius neighbour (filled below).
-                med_chunk = np.full(c.shape[0], np.nan)
-                m_has = in_r.any(axis=1)
-                if m_has.any():
-                    med_chunk[m_has] = np.median(np.where(in_r[m_has], d2[m_has], np.inf), axis=1)
-                if np.any(np.isnan(med_chunk)):
-                    v = np.where(valid, d2, np.inf)
-                    med_chunk[np.isnan(med_chunk)] = np.median(v, axis=1)
-                med_dist[c] = med_chunk
-                del d2
+            full_k = max(M, int(self._db._collection.count()))
+            full_ids, full_d2 = self._db.query_batch(
+                Z[idx], k_fetch=full_k, batch_size=min(256, len(idx)))
+            ar = np.arange(M)[None, :]
+            valid = (idx[:, None] != ar) & (np.abs(idx[:, None] - ar) >= W)
+            d2 = np.where(valid & np.isfinite(full_d2),
+                          np.maximum(full_d2, 0.0), np.inf)
+            in_r = d2 <= radius
+            s_in_r[idx] = in_r.sum(axis=1).astype(np.float64)
+            # Median in-radius distance per row; NaN where a row had
+            # no genuine in-radius neighbour (filled below).
+            med_chunk = np.full(idx.shape[0], np.nan)
+            m_has = in_r.any(axis=1)
+            if m_has.any():
+                med_chunk[m_has] = np.median(np.where(in_r[m_has], d2[m_has], np.inf), axis=1)
+            if np.any(np.isnan(med_chunk)):
+                med_chunk[np.isnan(med_chunk)] = np.median(d2, axis=1)
+            med_dist[idx] = med_chunk
         # Baseline: average genuine neighbours within radius over the FULL
         # ingested collection, measured with this exact same query path
         # (HNSW fetch + genuine/overlap filter + radius filter). Using the
@@ -484,15 +478,24 @@ class RAFA(BaseDetector):
                 calib_med = float(radius)
         calib_med = max(calib_med, 1e-12)
         self._calib['calib_med_dist'] = calib_med
-        # Density score: relative neighbour-count deficit, in [0, 1].
+        # Density score: relative neighbour-count deficit.
         if avg < 1e-12:
             dens_score = np.ones_like(s_in_r)
         else:
             dens_score = np.maximum(1.0 - s_in_r / avg, 0.0)
         dens_score = np.where(np.isfinite(dens_score), dens_score, 1.0)
+        # EXPERIMENT: the old score was mathematically capped at 1 (avg is the
+        # mean of s_in_r, so 1 - s/avg <= 1 always). Rescale the identical
+        # ordering to [0, 2] so sparse windows can exceed 1 and the density
+        # term can compensate a small distance score in the combined score.
+        # dens_score = dens_score  # old: upper bound at 1
+        dens_score = 2.0 * dens_score
+        dens_score = np.where(np.isfinite(dens_score), dens_score, 2.0)
         # kNN-distance score: relative median-distance inflation, in [0, 1].
         dist_score = np.maximum(med_dist / calib_med - 1.0, 0.0)
-        dist_score = np.minimum(dist_score, 1.0)
+        # EXPERIMENT: upper bound (cap at 1) temporarily removed to let the
+        # distance score exceed 1 for strongly sparse windows.
+        # dist_score = np.minimum(dist_score, 1.0)
         dist_score = np.where(np.isfinite(dist_score), dist_score, 1.0)
         # Final score: mean of the enabled components (see __init__).
         parts = [p for p, on in ((dens_score, self.use_density),

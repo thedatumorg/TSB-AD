@@ -34,9 +34,6 @@ class VectorDB:
             settings=Settings(anonymized_telemetry=False),
         )
         self._collection = None
-        # In-memory copy of ingested vectors (float32) used as an exact
-        # brute-force kNN fallback when the HNSW graph cannot serve a query.
-        self._stored = None
 
     # ------------------------------------------------------------------ #
     def close(self):
@@ -46,7 +43,6 @@ class VectorDB:
         except Exception:
             pass
         self._collection = None
-        self._stored = None
 
     # ------------------------------------------------------------------ #
     def set_collection(self, name: str = "rafa", search_ef: int = 1024):
@@ -85,11 +81,6 @@ class VectorDB:
         """
         Z = np.atleast_2d(np.ascontiguousarray(Z, dtype=np.float32))
         M = Z.shape[0]
-        if self._stored is None:
-            self._stored = [Z.copy(), M]
-        else:
-            self._stored[0] = np.vstack([self._stored[0], Z])
-            self._stored[1] += M
         for s in range(0, M, batch_size):
             e = min(s + batch_size, M)
             self._collection.add(
@@ -126,22 +117,14 @@ class VectorDB:
         ids_arr = np.full((M, k_fetch), -1, dtype=np.int64)
         dists_arr = np.full((M, k_fetch), np.nan, dtype=np.float64)
 
-        def brute_force(s: int, e: int):
-            """Exact kNN over the stored vectors (HNSW-safe fallback)."""
-            stored, total = self._stored
-            for r in range(s, e):
-                d2 = np.sum((stored - Z[r]) ** 2, axis=1)
-                j = np.argpartition(d2, k_fetch)[:k_fetch]
-                j = j[np.argsort(d2[j])]
-                ids_arr[r] = j.astype(np.int64)
-                dists_arr[r] = d2[j]
-
         for s in range(0, M, batch_size):
             e = min(s + batch_size, M)
             # Chroma builds/refreshes its HNSW index in the background; a query
-            # racing the build can raise RuntimeError (e.g. on fragmented graphs).
-            # Retry, then fall back to exact brute-force kNN over stored vectors.
+            # racing the build can raise RuntimeError (e.g. on fragmented
+            # graphs). Retry the same Chroma query with backoff; if it still
+            # fails, fail loudly with enough context to diagnose.
             result = None
+            last_exc = None
             for attempt in range(max_retries):
                 try:
                     result = self._collection.query(
@@ -150,16 +133,19 @@ class VectorDB:
                         include=["distances"],
                     )
                     break
-                except RuntimeError:
-                    if attempt == max_retries - 1:
-                        if self._stored is None:
-                            raise
-                        brute_force(s, e)
-                        result = None
-                        break
-                    time.sleep(retry_sleep * (attempt + 1))
+                except RuntimeError as exc:
+                    last_exc = exc
+                    if attempt < max_retries - 1:
+                        time.sleep(retry_sleep * (attempt + 1))
             if result is None:
-                continue
+                raise RuntimeError(
+                    f"Chroma HNSW query failed after {max_retries} attempts "
+                    f"(batch rows {s}:{e} of {M}, collection size {count}, "
+                    f"k_fetch={k_fetch}): {last_exc!r}. "
+                    "This usually means the HNSW index is still being built "
+                    "or was left fragmented in the persistence directory; "
+                    "re-run the series or wipe the temp DB dir."
+                ) from last_exc
             for r in range(e - s):
                 row = s + r
                 n_ids = result["ids"][r]

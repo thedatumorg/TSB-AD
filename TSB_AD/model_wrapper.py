@@ -221,15 +221,17 @@ def run_KNN(data, slidingWindow=1, n_neighbors=10, method='largest', n_jobs=1):
 
 def run_RAFA_densityonly(data, slidingWindow=100, n_neighbors=100,
                     radius_percentile=0.15, calib_samples=1000,
-                    margin=20, n_jobs=1, contamination=0.1):
-    """RAFA (raw windows, w=100, P15 radius) with DENSITY score only:
-    score = ReLU(1 - count_in_radius / avg_count_in_radius)."""
+                    margin=20, n_jobs=1, contamination=0.1,
+                    use_density=True, use_knn_distance=False):
+    """RAFA (raw windows, w=100, P15 radius) with DENSITY score only by default:
+    score = ReLU(1 - count_in_radius / avg_count_in_radius).
+    use_density / use_knn_distance may be overridden via HP_list."""
     from .models.RAFA import RAFA
     clf = RAFA(slidingWindow=slidingWindow, n_neighbors=n_neighbors,
                  radius_percentile=radius_percentile,
                  calib_samples=calib_samples, margin=margin,
                  n_jobs=n_jobs, contamination=contamination, normalize=False,
-                 use_density=True, use_knn_distance=False)
+                 use_density=use_density, use_knn_distance=use_knn_distance)
     try:
         clf.fit(data)
         return clf.decision_scores_.ravel()
@@ -238,16 +240,17 @@ def run_RAFA_densityonly(data, slidingWindow=100, n_neighbors=100,
 
 def run_RAFA_distanceonly(data, slidingWindow=100, n_neighbors=100,
                     radius_percentile=0.15, calib_samples=1000,
-                    margin=20, n_jobs=1, contamination=0.1):
-    """RAFA (raw windows, w=100, P15 radius) with kNN-DISTANCE score only:
+                    margin=20, n_jobs=1, contamination=0.1,
+                    use_density=False, use_knn_distance=True):
+    """RAFA (raw windows, w=100, P15 radius) with kNN-DISTANCE score only by default:
     score = ReLU(median in-radius distance / median calibration in-radius
-    distance - 1)."""
+    distance - 1). use_density / use_knn_distance may be overridden via HP_list."""
     from .models.RAFA import RAFA
     clf = RAFA(slidingWindow=slidingWindow, n_neighbors=n_neighbors,
                  radius_percentile=radius_percentile,
                  calib_samples=calib_samples, margin=margin,
                  n_jobs=n_jobs, contamination=contamination, normalize=False,
-                 use_density=False, use_knn_distance=True)
+                 use_density=use_density, use_knn_distance=use_knn_distance)
     try:
         clf.fit(data)
         return clf.decision_scores_.ravel()
@@ -256,15 +259,17 @@ def run_RAFA_distanceonly(data, slidingWindow=100, n_neighbors=100,
 
 def run_RAFA_both(data, slidingWindow=100, n_neighbors=100,
                     radius_percentile=0.15, calib_samples=1000,
-                    margin=20, n_jobs=1, contamination=0.1):
-    """RAFA (raw windows, w=100, P15 radius) with BOTH scores enabled:
-    final score = mean(density, knn-distance)."""
+                    margin=20, n_jobs=1, contamination=0.1,
+                    use_density=True, use_knn_distance=True):
+    """RAFA (raw windows, w=100, P15 radius) with BOTH scores enabled by default:
+    final score = mean(density, knn-distance).
+    use_density / use_knn_distance may be overridden via HP_list."""
     from .models.RAFA import RAFA
     clf = RAFA(slidingWindow=slidingWindow, n_neighbors=n_neighbors,
                  radius_percentile=radius_percentile,
                  calib_samples=calib_samples, margin=margin,
                  n_jobs=n_jobs, contamination=contamination, normalize=False,
-                 use_density=True, use_knn_distance=True)
+                 use_density=use_density, use_knn_distance=use_knn_distance)
     try:
         clf.fit(data)
         return clf.decision_scores_.ravel()
