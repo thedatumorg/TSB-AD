@@ -308,12 +308,11 @@ class RAFA(BaseDetector):
                     best[i] = (cand, d)
                     continue
                 s_in_r[i] = float(in_r.sum())
-                # Median distance of the in-radius genuine neighbours; if
-                # none fit in the radius fall back to the median over ALL
-                # fetched genuine neighbours (>= radius -> high score, the
-                # point is isolated).
-                med_dist[i] = (float(np.median(d[in_r])) if in_r.any()
-                               else float(np.median(d)))
+                # Median distance of the in-radius genuine neighbours; an
+                # isolated row (none in radius) keeps its initial value
+                # (radius) — the maximum possible in-radius distance.
+                if in_r.any():
+                    med_dist[i] = float(np.median(d[in_r]))
                 resolved[i] = True
             if len(best) == 0:
                 break
@@ -332,8 +331,9 @@ class RAFA(BaseDetector):
         for i, (cand, d) in best.items():
             in_r = d <= radius
             s_in_r[i] = float(in_r.sum())
-            med_dist[i] = (float(np.median(d[in_r])) if in_r.any()
-                           else float(np.median(d)))
+            if in_r.any():
+                med_dist[i] = float(np.median(d[in_r]))
+            # else: keep the initial radius (maximum in-radius distance).
         # Baseline: average genuine neighbours within radius over the FULL
         # ingested collection, measured with this exact same query path
         # (HNSW fetch + genuine/overlap filter + radius filter). Using the
