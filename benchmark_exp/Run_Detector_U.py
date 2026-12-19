@@ -87,7 +87,9 @@ if __name__ == '__main__':
                 evaluation_result = get_metrics(output, label, slidingWindow=slidingWindow)
                 print('evaluation_result: ', evaluation_result)
                 list_w = list(evaluation_result.values())
-            except:
+            except Exception as exc:
+                print(f'get_metrics failed at {filename}: {exc!r}')
+                evaluation_result = {}
                 list_w = [0]*9
             list_w.insert(0, run_time)
             list_w.insert(0, filename)

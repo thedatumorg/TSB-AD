@@ -67,24 +67,32 @@ class VectorDB:
         )
 
     # ------------------------------------------------------------------ #
-    def ingest(self, Z: np.ndarray, batch_size: int = 2000):
+    def ingest(self, Z: np.ndarray, ids: list[str] | None = None,
+               batch_size: int = 2000):
         """Add raw windows to the collection.
-
-        Row *i* gets ID ``str(i)`` (= its start-time index).
 
         Parameters
         ----------
         Z : (M, W) float array
             Raw window vectors (no transform applied).
+        ids : list of str, optional
+            One ID per row. Defaults to ``str(i)`` (= the row index) when
+            omitted; callers should pass globally unique IDs (e.g. the
+            window's global start position) when the collection can hold
+            more than one chunk.
         batch_size : int
             Rows per Chroma ``add`` call.
         """
         Z = np.atleast_2d(np.ascontiguousarray(Z, dtype=np.float32))
         M = Z.shape[0]
+        if ids is None:
+            ids = [str(i) for i in range(M)]
+        elif len(ids) != M:
+            raise ValueError(f"ids length {len(ids)} != number of rows {M}")
         for s in range(0, M, batch_size):
             e = min(s + batch_size, M)
             self._collection.add(
-                ids=[str(i) for i in range(s, e)],
+                ids=ids[s:e],
                 embeddings=Z[s:e].tolist(),
             )
 
@@ -112,6 +120,11 @@ class VectorDB:
         Z = np.atleast_2d(np.ascontiguousarray(Z, dtype=np.float64))
         M = Z.shape[0]
         count = int(self._collection.count())
+        if count == 0:
+            # Chroma raises on querying an empty collection; return the
+            # documented "missing" shape instead.
+            return (np.full((M, 1), -1, dtype=np.int64),
+                    np.full((M, 1), np.nan, dtype=np.float64))
         k_fetch = max(1, min(k_fetch, count))
 
         ids_arr = np.full((M, k_fetch), -1, dtype=np.int64)

@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import shutil
 import tempfile
+import uuid
 from bisect import bisect_left as _bisect_left, insort as _bisect_insert
 
 import numpy as np
@@ -214,6 +215,97 @@ class RAFA(BaseDetector):
         return radius, med_dist
 
     # ------------------------------------------------------------------ #
+    def _calibrate_chroma(self, Z_list, idx_list, run_id):
+        """Fallback calibration THROUGH CHROMA (same ingest + query path
+        used for scoring) when ``_calibrate_pooled`` has nothing to work
+        with (degenerate series: no chunk has >= 2 mutually genuine
+        windows, e.g. n == W -> a single window).
+
+        All chunks' windows are ingested into ONE collection with their
+        GLOBAL start positions as IDs (unique, collision-free, same
+        scheme as the scoring pass), then sampled rows are kNN-queried
+        exactly like ``_score_windows`` (drop the row itself, drop
+        overlaps |dt| < W). For a genuinely degenerate series no such
+        genuine neighbour can exist in the WHOLE collection — relaxing
+        the filter there would fabricate neighbours that are guaranteed
+        absent, so instead the row's own chroma distance (self / closest
+        overlap) is used as the only available distance sample. The
+        resulting radius stays valid for scoring: it only ever *shrinks*
+        the in-radius neighbour set relative to the main path.
+        """
+        W = self.slidingWindow
+        k = self.n_neighbors
+        s_target = self.calib_samples
+        per = max(2, s_target // max(len(Z_list), 1))
+        total_rows = int(sum(int(Z.shape[0]) for Z in Z_list))
+        # Same k_fetch formula as _score_windows, over the FULL collection
+        # (HNSW cannot return k close to the collection size -> cap).
+        k_max = max(1, total_rows - 1) if total_rows > 1 else 1
+        k_fetch = max(k, min(k + 2 * W + self.margin, total_rows)) \
+            if total_rows > 1 else max(k, 1)
+        k_fetch = min(k_fetch, k_max)
+        self._db_dir = tempfile.mkdtemp(prefix="rafa_calib_")
+        self._db = VectorDB(path=self._db_dir)
+        self._db.set_collection(name=f"rafa_{run_id}")
+        dists = []  # squared-L2 distance samples within the radius
+        try:
+            gidx_all = []
+            for Zc, idxc in zip(Z_list, idx_list):
+                gidx_all.append(np.asarray(idxc))
+            # Ingest every chunk (global positions as IDs; no collisions).
+            all_Z = []
+            all_g = []
+            for Zc, g in zip(Z_list, gidx_all):
+                all_Z.append(Zc)
+                all_g.append([str(int(v)) for v in g])
+            self._db.ingest(
+                np.concatenate(all_Z, axis=0), ids=[i for ids in all_g for i in ids])
+            # Sampled kNN through the SAME chroma query path as scoring.
+            for Zc, idxc in zip(Z_list, idx_list):
+                M = Zc.shape[0]
+                gidx = np.asarray(idxc)
+                grid = np.arange(0, M, W)
+                m = min(per, grid.size)
+                sel = grid if m == grid.size else grid[np.unique(
+                    np.linspace(0, grid.size - 1, m).astype(int))]
+                ids, darr = self._db.query_batch(Zc[sel], k_fetch)
+                for j, i in enumerate(sel):
+                    cand = ids[j]
+                    d = darr[j]
+                    mask = (cand >= 0) & np.isfinite(d)
+                    cand = cand[mask]
+                    d = d[mask]
+                    genuine = (cand != gidx[i]) & (np.abs(cand - gidx[i]) >= W)
+                    if genuine.any():
+                        g_d = d[genuine]
+                    else:
+                        # Degenerate: no genuine neighbour anywhere in the
+                        # collection -> use the row's own distance (the only
+                        # distance chroma can report for it).
+                        g_d = d
+                    if g_d.size:
+                        med_i = float(np.median(g_d))
+                        dists.append(med_i)
+        finally:
+            self.close()
+        if not dists:
+            raise ValueError(
+                "RAFA calibration failed: chroma fallback produced no "
+                "distance samples for any calibration window of the series")
+        d_pool = np.asarray(dists, dtype=np.float64)
+        d_pool[d_pool < 1e-7] = 0.0
+        pct = self.radius_percentile * 100
+        radius = float(np.percentile(d_pool, pct))
+        if radius <= 1e-9:
+            pos = d_pool[d_pool > 0]
+            radius = (float(pos[0]) if pos.size > 0 else 1e-9) * 0.5
+        radius = max(radius, 1e-9)
+        med_dist = float(np.median(d_pool[d_pool <= radius]))
+        self._calib = {'radius': radius, 'n_sample': len(dists),
+                       'calib_med_dist': med_dist}
+        return radius, med_dist
+
+    # ------------------------------------------------------------------ #
     @staticmethod
     def _mutual_dedup(cand, d, W, pos=None):
         """Keep a mutually W-separated subset of candidate rows.
@@ -285,13 +377,30 @@ class RAFA(BaseDetector):
         # genuine neighbours (kNN-distance score; NaN -> filled at the end)
         resolved = np.zeros(M, dtype=bool)
         cur_k = k_fetch
+        need_more = []  # rows truncated at top-k (resolved exactly below)
         while True:
             todo = np.where(~resolved)[0]
             if todo.size == 0:
                 break
             k_max = M - 1 if M > 1 else 1
+            if cur_k >= k_max:
+                # HNSW cannot return k close to the collection size
+                # ("Cannot return the results in a contiguous 2D array");
+                # leave the remaining rows to the exact full-collection
+                # path below instead of re-querying.
+                break
             k_cur = min(cur_k, k_max)
-            ids, dists = self._db.query_batch(Z[todo], k_cur)
+            try:
+                ids, dists = self._db.query_batch(Z[todo], k_cur)
+            except RuntimeError:
+                # HNSW cannot return this k reliably (k is a large fraction
+                # of the collection, e.g. dense regions full of near-
+                # duplicate windows -> "Cannot return the results in a
+                # contiguous 2D array"). Route every still-unresolved row
+                # to the exact full-collection numpy path below instead of
+                # crashing; that path is exact and always works.
+                need_more = list(todo)
+                break
             need_more = []
             for j, i in enumerate(todo):
                 cand = ids[j]
@@ -302,16 +411,20 @@ class RAFA(BaseDetector):
                 if cand.size == 0:
                     resolved[i] = True
                     continue
-                cpos = gidx[cand]
-                genuine = (cand != i) & (np.abs(cpos - gidx[i]) >= W)
+                # Candidate IDs ARE the global window positions (ingested
+                # with gidx), so no local-row lookup is needed.
+                genuine = (cand != gidx[i]) & (np.abs(cand - gidx[i]) >= W)
                 cand = cand[genuine]
                 d = d[genuine]
                 if d.size == 0:
                     resolved[i] = True
                     continue
-                cand, d = self._mutual_dedup(cand, d, W, gidx[cand])
+                cand, d = self._mutual_dedup(cand, d, W)  # IDs == positions
                 in_r = d <= radius
                 if in_r.all() and k_cur < k_max:
+                    # (k_cur == k_max is handled below by the exact
+                    # full-collection path — HNSW cannot return k that
+                    # large, so never re-query in the doubling loop.)
                     # top-k truncated: every returned genuine candidate is
                     # still inside the radius, so the true in-radius count
                     # is larger than what we fetched. Re-query with a
@@ -328,6 +441,12 @@ class RAFA(BaseDetector):
                 resolved[i] = True
             if not need_more:
                 break
+            if cur_k >= k_max:
+                # Exhausted the doubling room: stop querying HNSW (it
+                # cannot return k close to the collection size) and let
+                # the remaining rows fall through to the exact
+                # full-collection path below.
+                break
             cur_k = min(cur_k * 2, M)
         # HNSW is approximate: rows whose full top-k fit inside the radius
         # were still left unresolved (truncated). Resolve them by re-querying
@@ -340,29 +459,29 @@ class RAFA(BaseDetector):
             # EXACT full-collection kNN in numpy. Chroma/HNSW cannot
             # reliably return k close to the collection size (hnswlib
             # raises "Cannot return the results in a contiguous 2D array"),
-            # and the collection holds exactly this chunk's M rows with ids
-            # 0..M-1, so a direct pairwise computation is exact. Distances
-            # are plain L2 (== Chroma "hnsw:space=l2" units) so they stay
-            # comparable to the HNSW-path distances and the radius.
+            # and the collection holds exactly this chunk's M rows, so a
+            # direct pairwise computation is exact. Distances stay in
+            # squared-L2 units (Chroma "hnsw:space=l2"), comparable to the
+            # HNSW-path distances and the radius.
             S = Z[idx].astype(np.float32)
             Zf = Z.astype(np.float32)
             nrm_q = (S ** 2).sum(axis=1, keepdims=True)
             nrm_db = (Zf ** 2).sum(axis=1)
             d2 = np.maximum(nrm_q + nrm_db[None, :] - 2.0 * (S @ Zf.T), 0.0)
-            full_ids = np.tile(np.arange(M, dtype=np.int64), (idx.size, 1))
-            full_d2 = np.sqrt(d2)
             ar = np.arange(M)[None, :]
             valid = (idx[:, None] != ar) & (np.abs(idx[:, None] - ar) >= W)
-            d2 = np.where(valid & np.isfinite(full_d2),
-                          np.maximum(full_d2, 0.0), np.inf)
+            d2 = np.where(valid, d2, np.inf)
             in_r = d2 <= radius
             s_in_r[idx] = in_r.sum(axis=1).astype(np.float64)
-            # Median in-radius distance per row; NaN where a row had
-            # no genuine in-radius neighbour (filled below).
+            # Median in-radius (squared-L2) distance per row; NaN where a
+            # row had no genuine in-radius neighbour (filled below).
             med_chunk = np.full(idx.shape[0], np.nan)
             m_has = in_r.any(axis=1)
             if m_has.any():
-                med_chunk[m_has] = np.median(np.where(in_r[m_has], d2[m_has], np.inf), axis=1)
+                mm = in_r[m_has] & np.isfinite(d2[m_has])
+                with np.errstate(invalid="ignore"):
+                    med_chunk[m_has] = np.median(
+                        np.where(mm, d2[m_has], np.nan), axis=1)
             if np.any(np.isnan(med_chunk)):
                 med_chunk[np.isnan(med_chunk)] = np.median(d2, axis=1)
             med_dist[idx] = med_chunk
@@ -420,8 +539,20 @@ class RAFA(BaseDetector):
             Zc, idxc = self._make_windows(seg)
             chunks.append((start, Zc, idxc))
         # ---- 2) global radius (samples drawn across ALL chunks) -------- #
-        radius, calib_med = self._calibrate_pooled([c[1] for c in chunks],
-                                                   [c[2] for c in chunks])
+        # Unique per fit() call, so parallel runs (e.g. the three ablation
+        # experiments on the same series) can never share or collide on a
+        # collection name.
+        run_id = uuid.uuid4().hex[:8]
+        try:
+            radius, calib_med = self._calibrate_pooled([c[1] for c in chunks],
+                                                       [c[2] for c in chunks])
+        except ValueError:
+            # Degenerate series (no chunk has >= 2 genuine neighbours,
+            # e.g. n == W). Calibrate through CHROMA — the same ingest +
+            # query path used for scoring — instead of a separate numpy
+            # recompute.
+            radius, calib_med = self._calibrate_chroma(
+                [c[1] for c in chunks], [c[2] for c in chunks], run_id)
         # ---- 3) per-chunk scoring with isolated vector DBs -------------- #
         s_in_r_parts = []
         med_dist_parts = []
@@ -430,8 +561,10 @@ class RAFA(BaseDetector):
             gidx = np.asarray(idxc) + offset  # GLOBAL series positions
             self._db_dir = tempfile.mkdtemp(prefix="rafa_")
             self._db = VectorDB(path=self._db_dir)
-            self._db.set_collection(name="rafa")
-            self._db.ingest(Zc)
+            self._db.set_collection(name=f"rafa_{run_id}")
+            # Ingest with GLOBAL window positions as IDs (unique across
+            # chunks, no collisions) instead of the per-chunk row index.
+            self._db.ingest(Zc, ids=[str(int(g)) for g in gidx])
             s_in_r_c, med_dist_c = self._score_windows(Zc, radius, gidx)
             s_in_r_parts.append(s_in_r_c)
             med_dist_parts.append(med_dist_c)
@@ -453,18 +586,9 @@ class RAFA(BaseDetector):
         else:
             dens_score = np.maximum(1.0 - s_in_r / avg, 0.0)
         dens_score = np.where(np.isfinite(dens_score), dens_score, 1.0)
-        # EXPERIMENT: the old score was mathematically capped at 1 (avg is the
-        # mean of s_in_r, so 1 - s/avg <= 1 always). Rescale the identical
-        # ordering to [0, 2] so sparse windows can exceed 1 and the density
-        # term can compensate a small distance score in the combined score.
-        # dens_score = dens_score  # old: upper bound at 1
-        dens_score = 2.0 * dens_score
-        dens_score = np.where(np.isfinite(dens_score), dens_score, 2.0)
         # kNN-distance score: relative median-distance inflation, in [0, 1].
         dist_score = np.maximum(med_dist / calib_med - 1.0, 0.0)
-        # EXPERIMENT: upper bound (cap at 1) temporarily removed to let the
-        # distance score exceed 1 for strongly sparse windows.
-        # dist_score = np.minimum(dist_score, 1.0)
+        dist_score = np.minimum(dist_score, 1.0)
         dist_score = np.where(np.isfinite(dist_score), dist_score, 1.0)
         # Final score: mean of the enabled components (see __init__).
         parts = [p for p, on in ((dens_score, self.use_density),

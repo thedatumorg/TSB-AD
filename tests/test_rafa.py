@@ -1,8 +1,8 @@
 """Tests for the RAFA v3 self-reference sparsity detector.
 
 Covers:
-  1. Score shape/finiteness and upper bound: score = max(0, 1 - count/avg)
-     so max score <= 1.
+  1. Score shape/finiteness and bounds: default (density-only) score =
+     2.0 * max(0, 1 - count/avg) (cap ablation), so 0 <= score <= 2.
   2. Calibration: radius = P50 of the kNN squared-L2 distance sample
      (checked against a brute-force recompute).
   3. Spike detection: a level spike must score above quiet segments.
@@ -41,8 +41,9 @@ def test_scores_shape_and_bounds():
     s = d.decision_scores_
     assert s.shape == (len(x),)
     assert np.isfinite(s).all()
-    # count >= 0 => score = max(0, 1 - count/avg) in [0, 1]
-    assert s.max() <= 1.0 + 1e-9
+    # Default = density only: score = 2.0 * max(0, 1 - count/avg) in [0, 2]
+    # (cap ablation rescales density to [0, 2]; see RAFA.fit).
+    assert s.max() <= 2.0 + 1e-9
     assert s.min() >= 0.0  # ReLU clamped
     d.close()
 
@@ -53,16 +54,15 @@ def test_scores_shape_and_bounds():
 def _knn_dist_sample(x, W, k, n_calib, seed=0):
     """kNN (squared L2) distance distribution within a sample of rows.
 
-    Mirrors RAFA._calibrate: sample rows, full pairwise matrix on the
-    sample (diagonal + |start_i - start_j| < W -> inf), per-row k smallest
-    genuine distances.
+    Mirrors RAFA._calibrate_pooled: sample rows on a stride-W grid, full
+    pairwise matrix on the sample (diagonal -> inf; grid spacing >= W makes
+    every off-diagonal pair genuine), per-row k smallest distances.
+    Windows are RAW (un-normalized), exactly as _make_windows produces.
     """
     n = len(x)
     M = n - W + 1
     X = x.reshape(-1)
-    rows = [X[i:i + W] for i in range(M)]
-    Z = np.stack([r if r.std() < 1e-12 else (r - r.mean()) / r.std()
-                  for r in rows])
+    Z = np.stack([X[i:i + W] for i in range(M)])
     s = min(n_calib, M)
     grid = np.arange(0, M, W)
     if grid.size <= s:
@@ -95,7 +95,7 @@ def test_calibration_matches_brute_force():
     assert np.isfinite(cal['avg_samples_in_radius']) and cal['avg_samples_in_radius'] > 0.0
 
     d2s = _knn_dist_sample(x, W, k, n_calib)  # squared-L2, same as Chroma
-    # radius = P(radius_percentile*100); default radius_percentile=0.05 -> P5
+    # radius = P(radius_percentile*100); default radius_percentile=0.15 -> P15
     pct = d.radius_percentile * 100
     p = float(np.percentile(d2s, pct))
     assert abs(cal['radius'] / p - 1.0) < 0.02, (cal['radius'], p)
@@ -162,12 +162,14 @@ def _brute_window_scores(x, W, k, radius, avg_count, margin=20):
 
         s_in_r_i  = # genuine neighbours within radius (squared L2)
         score_i   = max(0, 1 - s_in_r_i / avg_count)
+
+    Windows are RAW (un-normalized), matching RAFA._make_windows — the
+    detector no longer z-scores each window (see RAFA module docstring).
     """
     n = len(x)
     M = n - W + 1
     X = x.reshape(-1)
-    Z = np.stack([r if r.std() < 1e-12 else (r - r.mean()) / r.std()
-                  for r in [X[i:i + W] for i in range(M)]])
+    Z = np.stack([X[i:i + W] for i in range(M)])
     idx = np.arange(M)
     sq = (Z ** 2).sum(axis=1)
     d2 = np.maximum(sq[:, None] + sq[None, :] - 2.0 * (Z @ Z.T), 0.0)
@@ -199,10 +201,10 @@ def _brute_window_scores(x, W, k, radius, avg_count, margin=20):
 
 
 def test_scoring_matches_brute_force():
-    # Monotone ramp + small noise: after z-scoring, windows are distinct
-    # (a pure linear ramp gives identical z-scored windows), so HNSW's
-    # top-k_fetch candidates match the exact top-k_fetch (ties at equal
-    # |dt| tolerated by a small slack).
+    # Monotone ramp + small noise: RAW windows of a linear ramp are all
+    # distinct (each is shifted by a constant offset), and their pairwise
+    # squared-L2 distances are monotone in the offset gap, so HNSW's
+    # top-k_fetch candidates match the exact top-k_fetch.
     W = 32
     k = 5
     rng = np.random.default_rng(1)
