@@ -73,7 +73,7 @@ class RAFA(BaseDetector):
     """
 
     def __init__(self, slidingWindow=100, n_neighbors=100,
-                 radius_percentile=0.50, calib_samples=1000,
+                 radius_percentile=0.15, calib_samples=1000,
                  margin=20, n_jobs=1, contamination=0.1, max_chunk=100_000,
                  use_density=True, use_knn_distance=False):
         super().__init__(contamination=contamination)
@@ -275,10 +275,6 @@ class RAFA(BaseDetector):
             todo = np.where(~resolved)[0]
             if todo.size == 0:
                 break
-            if cur_k >= k_max:
-                # No room to grow k: commit the rows' last successful
-                # Chroma candidates below.
-                break
             k_cur = min(cur_k, k_max)
             try:
                 ids, dists = self._db.query_batch(Z[todo], k_cur)
@@ -301,22 +297,26 @@ class RAFA(BaseDetector):
                 if d.size == 0:
                     resolved[i] = True
                     continue
-                cand, d = self._mutual_dedup(cand, d, W)  # IDs == positions
                 in_r = d <= radius
+                if not in_r.any():
+                    # Isolated row: no genuine neighbour in radius.
+                    # (med_dist keeps its initial value, radius.)
+                    resolved[i] = True
+                    continue
+                # top-k truncated: every returned genuine candidate is
+                # still inside the radius, so the true in-radius count is
+                # larger than what we fetched. Keep this (already
+                # radius-filtered) Chroma result as the fallback and
+                # re-query with a bigger k (only for the affected rows).
                 if in_r.all() and k_cur < k_max:
-                    # top-k truncated: every returned genuine candidate is
-                    # still inside the radius, so the true in-radius count
-                    # is larger than what we fetched. Keep this Chroma
-                    # result as the fallback and re-query with a bigger k
-                    # (only for the affected rows).
+                    cand, d = self._mutual_dedup(cand[in_r], d[in_r], W)
                     best[i] = (cand, d)
                     continue
-                s_in_r[i] = float(in_r.sum())
-                # Median distance of the in-radius genuine neighbours; an
-                # isolated row (none in radius) keeps its initial value
-                # (radius) — the maximum possible in-radius distance.
-                if in_r.any():
-                    med_dist[i] = float(np.median(d[in_r]))
+                # Radius filter FIRST (drop out-of-radius candidates),
+                # then dedup the much smaller in-radius set.
+                cand, d = self._mutual_dedup(cand[in_r], d[in_r], W)
+                s_in_r[i] = float(cand.size)
+                med_dist[i] = float(np.median(d))
                 resolved[i] = True
             if len(best) == 0:
                 break
@@ -333,11 +333,8 @@ class RAFA(BaseDetector):
         # rows (biased toward anomalous) — a conservative resolution that
         # keeps the whole pass Chroma-only.
         for i, (cand, d) in best.items():
-            in_r = d <= radius
-            s_in_r[i] = float(in_r.sum())
-            if in_r.any():
-                med_dist[i] = float(np.median(d[in_r]))
-            # else: keep the initial radius (maximum in-radius distance).
+            s_in_r[i] = float(cand.size)
+            med_dist[i] = float(np.median(d))
         # Baseline: average genuine neighbours within radius over the FULL
         # ingested collection, measured with this exact same query path
         # (HNSW fetch + genuine/overlap filter + radius filter). Using the

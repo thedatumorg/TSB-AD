@@ -189,6 +189,11 @@ def _brute_window_scores(x, W, k, radius, avg_count, margin=20):
         genuine = (cand[i] != i) & (np.abs(cand[i] - i) >= W)
         cc = cand[i][genuine]
         dd = cdist[i][genuine]
+        # radius filter FIRST (mirrors RAFA._score_windows): drop
+        # out-of-radius candidates before dedup, so a far candidate can
+        # never anchor the dedup and block a near one.
+        in_r = dd <= radius
+        cc, dd = cc[in_r], dd[in_r]
         # mutual dedup (mirrors RAFA._mutual_dedup): sort by ID, keep a
         # candidate only when it is >= W away from the last kept one
         if cc.size > 1:
@@ -199,8 +204,7 @@ def _brute_window_scores(x, W, k, radius, avg_count, margin=20):
                 if cc[j] - cc[keep[-1]] >= W:
                     keep.append(j)
             cc, dd = cc[keep], dd[keep]
-        if dd.size:
-            s_in_r[i] = (dd <= radius).sum()
+        s_in_r[i] = float(cc.size)
     if avg_count < 1e-12:
         return np.ones(M)
     exp_win = np.maximum(1.0 - s_in_r / avg_count, 0.0)
