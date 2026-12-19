@@ -241,12 +241,11 @@ class RAFA(BaseDetector):
         order = np.argsort(d, kind="stable")
         c = cand[order]
         dd = d[order]
-        p = c
         # Greedy with sorted-list membership check
         kept_c = []  # accepted positions (sorted insert)
         keep_mask = np.zeros(n, dtype=bool)
         for j in range(n):
-            val = p[j]
+            val = c[j]
             lo = val - W + 1
             hi = val + W - 1
             # Binary search in kept_c for any value in [lo, hi]
