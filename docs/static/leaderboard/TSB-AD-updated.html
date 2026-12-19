@@ -63,7 +63,7 @@
       position: absolute;
       right: 8px;
     }
-    tbody tr:nth-child(even) {
+    tbody tr.alt {
       background-color: var(--row-alt);
     }
     tbody tr:hover {
@@ -71,8 +71,11 @@
     }
     td:first-child, th:first-child {
       text-align: left;
-      width: 44%;
+      width: 30%;
     }
+    th:nth-child(2), th:nth-child(3) { width: 10%; }
+    th:nth-child(4) { width: 17%; }
+    th:nth-child(5), th:nth-child(6), th:nth-child(7) { width: 11%; }
     td:not(:first-child) {
       text-align: center;
     }
@@ -87,7 +90,7 @@
     td a:hover {
       text-decoration: underline;
     }
-    tbody tr:first-child td {
+    tbody tr.top td {
       font-weight: 700;
     }
     .pretrained-yes {
@@ -101,71 +104,212 @@
     .missing {
       color: var(--empty-text);
     }
+    .table-wrap {
+      overflow-x: auto;
+    }
+    .table-wrap table {
+      min-width: 760px;
+    }
+    td[title] {
+      text-decoration: underline dotted var(--border-strong);
+      text-underline-offset: 3px;
+      cursor: help;
+    }
+    .flag-api {
+      color: #8a4b0f;
+      background: #fdf3e7;
+      font-weight: 700;
+    }
+    .code-binary {
+      color: #8a4b0f;
+    }
+    .badge-new {
+      display: inline-block;
+      margin-left: 4px;
+      padding: 0 5px;
+      border-radius: 3px;
+      background: var(--success-bg);
+      color: var(--success-text);
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      vertical-align: 1px;
+    }
+    .filters {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px 14px;
+      align-items: flex-end;
+      margin: 0 0 12px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .filters label {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      font-size: 10.5px;
+    }
+    .filters select, .filters input, .filters button {
+      font: 13px "Georgia", "Times New Roman", serif;
+      color: var(--text);
+      padding: 4px 6px;
+      border: 1px solid var(--border-strong);
+      border-radius: 4px;
+      background: #ffffff;
+    }
+    .filters input {
+      width: 140px;
+    }
+    .filters button {
+      cursor: pointer;
+      background: var(--header-bg);
+    }
+    .filters .count {
+      margin-left: auto;
+      font-style: italic;
+    }
+    .empty-row td {
+      text-align: center !important;
+      color: var(--muted);
+      font-style: italic;
+    }
   </style>
 </head>
 <body>
-  <p class="table-note">Click column headers to sort. Dashes indicate results that are not reported for that benchmark split.</p>
+  <p class="table-note">Click column headers to sort. Dashes indicate results that are not reported for that benchmark split.
+  <strong>Hybrid</strong> methods combine parts from more than one category (hover for details). <strong>API key</strong> means scoring
+  calls an external service. <strong>Binary</strong> means only compiled code is released.</p>
+
+  <div class="filters" id="filters">
+    <label>Category
+      <select data-col="3">
+        <option value="">All</option>
+        <option>Statistical</option>
+        <option>Neural Network</option>
+        <option>Foundation Model</option>
+        <option>Hybrid</option>
+        <option>Undisclosed</option>
+      </select>
+    </label>
+    <label>Pretrained
+      <select data-col="4">
+        <option value="">All</option>
+        <option value="✓">Yes</option>
+        <option value="✗">No</option>
+      </select>
+    </label>
+    <label>API key
+      <select data-col="5">
+        <option value="">All</option>
+        <option value="✗">Not needed</option>
+        <option value="✓">Needed</option>
+      </select>
+    </label>
+    <label>Code
+      <select data-col="6">
+        <option value="">All</option>
+        <option>Open</option>
+        <option>Binary</option>
+      </select>
+    </label>
+    <label>Track
+      <select id="trackFilter">
+        <option value="">All</option>
+        <option value="1">Has TSB-AD-U</option>
+        <option value="2">Has TSB-AD-M</option>
+        <option value="12">Has both</option>
+      </select>
+    </label>
+    <label>Method
+      <input id="nameFilter" type="search" placeholder="Search" />
+    </label>
+    <button type="button" id="resetFilters">Reset</button>
+    <span class="count" id="rowCount"></span>
+  </div>
+
+  <div class="table-wrap">
   <table id="sortableTable">
     <thead>
       <tr>
         <th>Method</th>
         <th class="sort-desc" data-order="desc">TSB-AD-U</th>
         <th>TSB-AD-M</th>
+        <th>Category</th>
         <th>Pretrained</th>
+        <th>API key</th>
+        <th>Code</th>
       </tr>
     </thead>
     <tbody>
-
-      <tr><td><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/TimeRCD_MAFT.cpython-311-x86_64-linux-gnu.so" target="_blank" rel="noopener noreferrer">Time-RCD+MAFT (FT)</a></td><td>0.59</td><td>-</td><td>✓</td></tr>
-      <tr><td><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/TSPulse.py" target="_blank" rel="noopener noreferrer">TSPulse (FT)</a></td><td>0.55</td><td>0.39</td><td>✓</td></tr><!-- Pretrained -->
-      <tr><td><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/TSPulse.py" target="_blank" rel="noopener noreferrer">TSPulse (ZS)</a></td><td>0.48</td><td>0.36</td><td>✓</td></tr><!-- Pretrained -->
-      <tr><td><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/xLSTMAD.py" target="_blank" rel="noopener noreferrer">xLSTMAD</a></td><td>0.40</td><td>0.39</td><td>✗</td></tr>
-      <tr><td><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/MMPAD.py" target="_blank" rel="noopener noreferrer">MMPAD</a></td><td>0.44</td><td>0.35</td><td>✗</td></tr>
-      <tr><td><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/Syntropic.py" target="_blank" rel="noopener noreferrer">Syntropic</a></td><td>0.67</td><td>-</td><td>✓</td></tr><!-- Pretrained -->
-      <tr><td><a href="https://github.com/thedatumorg/TSB-AD/blob/main/benchmark_exp/Run_CHARM.py" target="_blank" rel="noopener noreferrer">CHARM (kNN)</a></td><td>0.68</td><td>0.54</td><td>✓</td></tr><!-- Pretrained -->
-      <tr><td><a href="https://github.com/thedatumorg/TSB-AD/blob/main/benchmark_exp/Run_CHARM.py" target="_blank" rel="noopener noreferrer">CHARM (ZS)</a></td><td>0.61</td><td>0.46</td><td>✓</td></tr><!-- Pretrained -->
-      <tr><td><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/VERITY_AD.cpython-311-x86_64-linux-gnu.so" target="_blank" rel="noopener noreferrer">VERITY-AD</a></td><td>0.61</td><td>-</td><td>✗</td></tr>
-      <tr><td><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/AxonAD.py" target="_blank" rel="noopener noreferrer">AxonAD</a></td><td>0.43</td><td>0.50</td><td>✗</td></tr>
-      <tr><td><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/Time_RCD.py" target="_blank" rel="noopener noreferrer">Time-RCD</a></td><td>0.52</td><td>0.32</td><td>✓</td></tr>
-      <tr><td><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/StreamVAE.py" target="_blank" rel="noopener noreferrer">StreamVAE</a></td><td>0.45</td><td>0.44</td><td>✗</td></tr>
-
-      <tr><td>PCA</td><td>0.42</td><td>0.31</td><td>✗</td></tr>
-      <tr><td>KShapeAD</td><td>0.40</td><td>-</td><td>✗</td></tr>
-      <tr><td>POLY</td><td>0.39</td><td>-</td><td>✗</td></tr>
-      <tr><td>Series2Graph</td><td>0.39</td><td>-</td><td>✗</td></tr>
-      <tr><td>MOMENT (FT)</td><td>0.39</td><td>-</td><td>✓</td></tr><!-- Pretrained -->
-      <tr><td>MOMENT (ZS)</td><td>0.38</td><td>-</td><td>✓</td></tr><!-- Pretrained -->
-      <tr><td>KMeansAD</td><td>0.37</td><td>0.29</td><td>✗</td></tr>
-      <tr><td>USAD</td><td>0.36</td><td>0.30</td><td>✗</td></tr>
-      <tr><td>MatrixProfile</td><td>0.35</td><td>-</td><td>✗</td></tr>
-      <tr><td>SAND</td><td>0.34</td><td>-</td><td>✗</td></tr>
-      <tr><td>CNN</td><td>0.34</td><td>0.31</td><td>✗</td></tr>
-      <tr><td>LSTMAD</td><td>0.33</td><td>0.31</td><td>✗</td></tr>
-      <tr><td>SR</td><td>0.32</td><td>-</td><td>✗</td></tr>
-      <tr><td>TimesFM</td><td>0.30</td><td>-</td><td>✓</td></tr><!-- Pretrained -->
-      <tr><td>IForest</td><td>0.30</td><td>0.20</td><td>✗</td></tr>
-      <tr><td>OmniAnomaly</td><td>0.29</td><td>0.31</td><td>✗</td></tr>
-      <tr><td>Lag-Llama</td><td>0.27</td><td>-</td><td>✓</td></tr><!-- Pretrained -->
-      <tr><td>Chronos</td><td>0.27</td><td>-</td><td>✓</td></tr><!-- Pretrained -->
-      <tr><td>AutoEncoder</td><td>0.26</td><td>0.30</td><td>✗</td></tr>
-      <tr><td>TimesNet</td><td>0.26</td><td>0.19</td><td>✗</td></tr>
-      <tr><td>TranAD</td><td>0.26</td><td>0.18</td><td>✗</td></tr>
-      <tr><td>FITS</td><td>0.26</td><td>0.21</td><td>✗</td></tr>
-      <tr><td>OFA</td><td>0.24</td><td>0.21</td><td>✓</td></tr><!-- Pretrained -->
-      <tr><td>RobustPCA</td><td>-</td><td>0.24</td><td>✗</td></tr>
-      <tr><td>Sub-IForest</td><td>0.22</td><td>-</td><td>✗</td></tr>
-      <tr><td>CBLOF</td><td>-</td><td>0.27</td><td>✗</td></tr>
-      <tr><td>MCD</td><td>0.24</td><td>0.27</td><td>✗</td></tr>
-      <tr><td>OCSVM</td><td>0.23</td><td>0.26</td><td>✗</td></tr>
-      <tr><td>Donut</td><td>0.20</td><td>0.26</td><td>✗</td></tr>
-      <tr><td>EIF</td><td>-</td><td>0.21</td><td>✗</td></tr>
-      <tr><td>COPOD</td><td>-</td><td>0.20</td><td>✗</td></tr>
-      <tr><td>HBOS</td><td>0.23</td><td>0.19</td><td>✗</td></tr>
-      <tr><td>LOF</td><td>0.25</td><td>0.14</td><td>✗</td></tr>
-      <tr><td>KNN</td><td>0.35</td><td>0.18</td><td>✗</td></tr>
-      <tr><td>AnomalyTransformer</td><td>0.12</td><td>0.12</td><td>✗</td></tr>
+      <tr><td data-sort="Time-RCD+MAFT (FT)"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/TimeRCD_MAFT.cpython-311-x86_64-linux-gnu.so" target="_blank" rel="noopener noreferrer">Time-RCD+MAFT (FT)</a></td><td>0.59</td><td>-</td><td>Foundation Model</td><td>✓</td><td>✗</td><td>Binary</td></tr>
+      <tr><td data-sort="TSPulse (FT)"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/TSPulse.py" target="_blank" rel="noopener noreferrer">TSPulse (FT)</a></td><td>0.55</td><td>0.39</td><td>Foundation Model</td><td>✓</td><td>✗</td><td>Open</td></tr>
+      <tr><td data-sort="TSPulse (ZS)"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/TSPulse.py" target="_blank" rel="noopener noreferrer">TSPulse (ZS)</a></td><td>0.48</td><td>0.36</td><td>Foundation Model</td><td>✓</td><td>✗</td><td>Open</td></tr>
+      <tr><td data-sort="xLSTMAD"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/xLSTMAD.py" target="_blank" rel="noopener noreferrer">xLSTMAD</a></td><td>0.40</td><td>0.39</td><td>Neural Network</td><td>✗</td><td>✗</td><td>Open</td></tr>
+      <tr><td data-sort="MMPAD"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/MMPAD.py" target="_blank" rel="noopener noreferrer">MMPAD</a></td><td>0.44</td><td>0.35</td><td>Statistical</td><td>✗</td><td>✗</td><td>Open</td></tr>
+      <tr><td data-sort="Syntropic"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/Syntropic.py" target="_blank" rel="noopener noreferrer">Syntropic</a></td><td>0.67</td><td>-</td><td title="Statistical + Foundation Model (Time-RCD)">Hybrid</td><td>✓</td><td>✗</td><td>Open</td></tr>
+      <tr><td data-sort="CHARM (kNN)"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/benchmark_exp/Run_CHARM.py" target="_blank" rel="noopener noreferrer">CHARM (kNN)</a></td><td>0.68</td><td>0.54</td><td title="Statistical + Foundation Model (CHARM embeddings, served by API)">Hybrid</td><td>✓</td><td>✓</td><td>Open</td></tr>
+      <tr><td data-sort="CHARM (ZS)"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/benchmark_exp/Run_CHARM.py" target="_blank" rel="noopener noreferrer">CHARM (ZS)</a></td><td>0.61</td><td>0.46</td><td title="Statistical + Foundation Model (CHARM embeddings, served by API)">Hybrid</td><td>✓</td><td>✓</td><td>Open</td></tr>
+      <tr><td data-sort="VERITY-AD"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/VERITY_AD.cpython-311-x86_64-linux-gnu.so" target="_blank" rel="noopener noreferrer">VERITY-AD</a></td><td>0.61</td><td>-</td><td title="Closed-source binary; the method is not described">Undisclosed</td><td>✗</td><td>✗</td><td>Binary</td></tr>
+      <tr><td data-sort="AxonAD"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/AxonAD.py" target="_blank" rel="noopener noreferrer">AxonAD</a></td><td>0.43</td><td>0.50</td><td>Neural Network</td><td>✗</td><td>✗</td><td>Open</td></tr>
+      <tr><td data-sort="Time-RCD"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/Time_RCD.py" target="_blank" rel="noopener noreferrer">Time-RCD</a></td><td>0.52</td><td>0.32</td><td>Foundation Model</td><td>✓</td><td>✗</td><td>Open</td></tr>
+      <tr><td data-sort="StreamVAE"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/StreamVAE.py" target="_blank" rel="noopener noreferrer">StreamVAE</a></td><td>0.45</td><td>0.44</td><td>Neural Network</td><td>✗</td><td>✗</td><td>Open</td></tr>
+      <tr><td data-sort="PCA">PCA</td><td>0.42</td><td>0.31</td><td>Statistical</td><td>✗</td><td>✗</td><td>Open</td></tr>
+      <tr><td data-sort="KShapeAD">KShapeAD</td><td>0.40</td><td>-</td><td>Statistical</td><td>✗</td><td>✗</td><td>Open</td></tr>
+      <tr><td data-sort="POLY">POLY</td><td>0.39</td><td>-</td><td>Statistical</td><td>✗</td><td>✗</td><td>Open</td></tr>
+      <tr><td data-sort="Series2Graph">Series2Graph</td><td>0.39</td><td>-</td><td>Statistical</td><td>✗</td><td>✗</td><td>Open</td></tr>
+      <tr><td data-sort="MOMENT (FT)">MOMENT (FT)</td><td>0.39</td><td>-</td><td>Foundation Model</td><td>✓</td><td>✗</td><td>Open</td></tr>
+      <tr><td data-sort="MOMENT (ZS)">MOMENT (ZS)</td><td>0.38</td><td>-</td><td>Foundation Model</td><td>✓</td><td>✗</td><td>Open</td></tr>
+      <tr><td data-sort="KMeansAD">KMeansAD</td><td>0.37</td><td>0.29</td><td>Statistical</td><td>✗</td><td>✗</td><td>Open</td></tr>
+      <tr><td data-sort="USAD">USAD</td><td>0.36</td><td>0.30</td><td>Neural Network</td><td>✗</td><td>✗</td><td>Open</td></tr>
+      <tr><td data-sort="MatrixProfile">MatrixProfile</td><td>0.35</td><td>-</td><td>Statistical</td><td>✗</td><td>✗</td><td>Open</td></tr>
+      <tr><td data-sort="SAND">SAND</td><td>0.34</td><td>-</td><td>Statistical</td><td>✗</td><td>✗</td><td>Open</td></tr>
+      <tr><td data-sort="CNN">CNN</td><td>0.34</td><td>0.31</td><td>Neural Network</td><td>✗</td><td>✗</td><td>Open</td></tr>
+      <tr><td data-sort="LSTMAD">LSTMAD</td><td>0.33</td><td>0.31</td><td>Neural Network</td><td>✗</td><td>✗</td><td>Open</td></tr>
+      <tr><td data-sort="SR">SR</td><td>0.32</td><td>-</td><td>Statistical</td><td>✗</td><td>✗</td><td>Open</td></tr>
+      <tr><td data-sort="TimesFM">TimesFM</td><td>0.30</td><td>-</td><td>Foundation Model</td><td>✓</td><td>✗</td><td>Open</td></tr>
+      <tr><td data-sort="IForest">IForest</td><td>0.30</td><td>0.20</td><td>Statistical</td><td>✗</td><td>✗</td><td>Open</td></tr>
+      <tr><td data-sort="OmniAnomaly">OmniAnomaly</td><td>0.29</td><td>0.31</td><td>Neural Network</td><td>✗</td><td>✗</td><td>Open</td></tr>
+      <tr><td data-sort="Lag-Llama">Lag-Llama</td><td>0.27</td><td>-</td><td>Foundation Model</td><td>✓</td><td>✗</td><td>Open</td></tr>
+      <tr><td data-sort="Chronos">Chronos</td><td>0.27</td><td>-</td><td>Foundation Model</td><td>✓</td><td>✗</td><td>Open</td></tr>
+      <tr><td data-sort="AutoEncoder">AutoEncoder</td><td>0.26</td><td>0.30</td><td>Neural Network</td><td>✗</td><td>✗</td><td>Open</td></tr>
+      <tr><td data-sort="TimesNet">TimesNet</td><td>0.26</td><td>0.19</td><td>Neural Network</td><td>✗</td><td>✗</td><td>Open</td></tr>
+      <tr><td data-sort="TranAD">TranAD</td><td>0.26</td><td>0.18</td><td>Neural Network</td><td>✗</td><td>✗</td><td>Open</td></tr>
+      <tr><td data-sort="FITS">FITS</td><td>0.26</td><td>0.21</td><td>Neural Network</td><td>✗</td><td>✗</td><td>Open</td></tr>
+      <tr><td data-sort="OFA">OFA</td><td>0.24</td><td>0.21</td><td>Foundation Model</td><td>✓</td><td>✗</td><td>Open</td></tr>
+      <tr><td data-sort="RobustPCA">RobustPCA</td><td>-</td><td>0.24</td><td>Statistical</td><td>✗</td><td>✗</td><td>Open</td></tr>
+      <tr><td data-sort="Sub-IForest">Sub-IForest</td><td>0.22</td><td>-</td><td>Statistical</td><td>✗</td><td>✗</td><td>Open</td></tr>
+      <tr><td data-sort="CBLOF">CBLOF</td><td>-</td><td>0.27</td><td>Statistical</td><td>✗</td><td>✗</td><td>Open</td></tr>
+      <tr><td data-sort="MCD">MCD</td><td>0.24</td><td>0.27</td><td>Statistical</td><td>✗</td><td>✗</td><td>Open</td></tr>
+      <tr><td data-sort="OCSVM">OCSVM</td><td>0.23</td><td>0.26</td><td>Statistical</td><td>✗</td><td>✗</td><td>Open</td></tr>
+      <tr><td data-sort="Donut">Donut</td><td>0.20</td><td>0.26</td><td>Neural Network</td><td>✗</td><td>✗</td><td>Open</td></tr>
+      <tr><td data-sort="EIF">EIF</td><td>-</td><td>0.21</td><td>Statistical</td><td>✗</td><td>✗</td><td>Open</td></tr>
+      <tr><td data-sort="COPOD">COPOD</td><td>-</td><td>0.20</td><td>Statistical</td><td>✗</td><td>✗</td><td>Open</td></tr>
+      <tr><td data-sort="HBOS">HBOS</td><td>0.23</td><td>0.19</td><td>Statistical</td><td>✗</td><td>✗</td><td>Open</td></tr>
+      <tr><td data-sort="LOF">LOF</td><td>0.25</td><td>0.14</td><td>Statistical</td><td>✗</td><td>✗</td><td>Open</td></tr>
+      <tr><td data-sort="KNN">KNN</td><td>0.35</td><td>0.18</td><td>Statistical</td><td>✗</td><td>✗</td><td>Open</td></tr>
+      <tr><td data-sort="AnomalyTransformer">AnomalyTransformer</td><td>0.12</td><td>0.12</td><td>Neural Network</td><td>✗</td><td>✗</td><td>Open</td></tr>
+      <tr><td data-sort="TopoVoid-0.2B-Acoustic"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/TopoVoid_02B_Acoustic.cpython-311-x86_64-linux-gnu.so" target="_blank" rel="noopener noreferrer">TopoVoid-0.2B-Acoustic</a> <span class="badge-new">new</span></td><td>0.73</td><td>0.57</td><td>Foundation Model</td><td>✓</td><td>✗</td><td>Binary</td></tr>
+      <tr><td data-sort="DualRefKNN"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/DualRefKNN.py" target="_blank" rel="noopener noreferrer">DualRefKNN</a> <span class="badge-new">new</span></td><td>0.72</td><td>0.57</td><td>Statistical</td><td>✗</td><td>✗</td><td>Open</td></tr>
+      <tr><td data-sort="DR-kNN"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/DRkNN.py" target="_blank" rel="noopener noreferrer">DR-kNN</a> <span class="badge-new">new</span></td><td>0.72</td><td>0.57</td><td>Statistical</td><td>✗</td><td>✗</td><td>Open</td></tr>
+      <tr><td data-sort="MSGeomAD"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/MSGeomAD.py" target="_blank" rel="noopener noreferrer">MSGeomAD</a> <span class="badge-new">new</span></td><td>0.70</td><td>-</td><td>Statistical</td><td>✗</td><td>✗</td><td>Open</td></tr>
+      <tr><td data-sort="Syntropic-MP"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/Syntropic_MP.py" target="_blank" rel="noopener noreferrer">Syntropic-MP</a> <span class="badge-new">new</span></td><td>0.69</td><td>-</td><td title="Statistical + Foundation Model (Time-RCD, via Syntropic)">Hybrid</td><td>✓</td><td>✗</td><td>Open</td></tr>
+      <tr><td data-sort="TiFAD"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/TiFAD.py" target="_blank" rel="noopener noreferrer">TiFAD</a> <span class="badge-new">new</span></td><td>0.68</td><td>0.50</td><td title="Statistical + Foundation Model (TiFAD)">Hybrid</td><td>✓</td><td>✗</td><td>Open</td></tr>
+      <tr><td data-sort="NeuroPrism"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/NeuroPrism.py" target="_blank" rel="noopener noreferrer">NeuroPrism</a> <span class="badge-new">new</span></td><td>0.67</td><td>0.58</td><td title="Statistical + Neural Network (per-series ChannelMAE)">Hybrid</td><td>✗</td><td>✗</td><td>Open</td></tr>
+      <tr><td data-sort="PrismAD"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/PrismAD.py" target="_blank" rel="noopener noreferrer">PrismAD</a> <span class="badge-new">new</span></td><td>0.66</td><td>0.56</td><td>Statistical</td><td>✗</td><td>✗</td><td>Open</td></tr>
+      <tr><td data-sort="KNN-MeanRef"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/KNN_MeanRef.py" target="_blank" rel="noopener noreferrer">KNN-MeanRef</a> <span class="badge-new">new</span></td><td>0.64</td><td>-</td><td>Statistical</td><td>✗</td><td>✗</td><td>Open</td></tr>
+      <tr><td data-sort="Anlu"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/Anlu.py" target="_blank" rel="noopener noreferrer">Anlu</a> <span class="badge-new">new</span></td><td>0.60</td><td>-</td><td>Foundation Model</td><td>✓</td><td>✗</td><td>Open</td></tr>
+      <tr><td data-sort="TiFAD (ZS)"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/TiFAD.py" target="_blank" rel="noopener noreferrer">TiFAD (ZS)</a> <span class="badge-new">new</span></td><td>0.58</td><td>0.41</td><td>Foundation Model</td><td>✓</td><td>✗</td><td>Open</td></tr>
+      <tr><td data-sort="VETime"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/VETime.py" target="_blank" rel="noopener noreferrer">VETime</a> <span class="badge-new">new</span></td><td>0.57</td><td>0.39</td><td>Foundation Model</td><td>✓</td><td>✗</td><td>Open</td></tr>
+      <tr><td data-sort="SRSA"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/SRSA.py" target="_blank" rel="noopener noreferrer">SRSA</a> <span class="badge-new">new</span></td><td>-</td><td>0.47</td><td>Foundation Model</td><td>✓</td><td>✗</td><td>Open</td></tr>
+      <tr><td data-sort="GravBits"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/GravBits.py" target="_blank" rel="noopener noreferrer">GravBits</a> <span class="badge-new">new</span></td><td>-</td><td>0.34</td><td>Statistical</td><td>✗</td><td>✗</td><td>Open</td></tr>
     </tbody>
   </table>
+  </div>
 
   <script>
     document.addEventListener('DOMContentLoaded', function () {
@@ -173,25 +317,17 @@
       const headers = table.querySelectorAll('th');
       const tbody = table.querySelector('tbody');
       const rows = Array.from(tbody.querySelectorAll('tr'));
+      const selects = Array.from(document.querySelectorAll('#filters select[data-col]'));
+      const trackFilter = document.getElementById('trackFilter');
+      const nameFilter = document.getElementById('nameFilter');
+      const rowCount = document.getElementById('rowCount');
+      const emptyRow = document.createElement('tr');
+      emptyRow.className = 'empty-row';
+      emptyRow.innerHTML = '<td colspan="7">No methods match these filters.</td>';
 
-      function formatCells() {
-        Array.from(tbody.querySelectorAll('tr')).forEach((row, rowIndex) => {
-          const cells = row.children;
-          const tsbUCell = cells[1];
-          const tsbMCell = cells[2];
-          const pretrainedCell = cells[3];
-
-          row.dataset.rank = String(rowIndex + 1);
-
-          [tsbUCell, tsbMCell].forEach((cell) => {
-            const value = cell.textContent.trim();
-            cell.classList.toggle('missing', value === '-');
-          });
-
-          const pretrained = pretrainedCell.textContent.trim();
-          pretrainedCell.classList.remove('pretrained-yes', 'pretrained-no');
-          pretrainedCell.classList.add(pretrained === '✓' ? 'pretrained-yes' : 'pretrained-no');
-        });
+      function cellText(row, index) {
+        const cell = row.children[index];
+        return cell ? (cell.dataset.sort || cell.textContent).trim() : '';
       }
 
       function parseValue(text) {
@@ -202,56 +338,89 @@
         return index === 1 || index === 2;
       }
 
-      const defaultColumnIndex = 1;
+      function formatCells() {
+        rows.forEach((row) => {
+          const cells = row.children;
+          [cells[1], cells[2]].forEach((cell) => {
+            cell.classList.toggle('missing', cell.textContent.trim() === '-');
+          });
+          cells[4].classList.remove('pretrained-yes', 'pretrained-no');
+          cells[4].classList.add(cells[4].textContent.trim() === '✓' ? 'pretrained-yes' : 'pretrained-no');
+          cells[5].classList.toggle('flag-api', cells[5].textContent.trim() === '✓');
+          cells[5].classList.toggle('pretrained-no', cells[5].textContent.trim() !== '✓');
+          cells[6].classList.toggle('code-binary', cells[6].textContent.trim() === 'Binary');
+        });
+      }
 
-      rows.sort((a, b) => {
-        const aVal = parseValue(a.children[defaultColumnIndex].textContent);
-        const bVal = parseValue(b.children[defaultColumnIndex].textContent);
-        return bVal - aVal;
-      });
+      function applyFilters() {
+        const query = nameFilter.value.trim().toLowerCase();
+        const track = trackFilter.value;
+        let shown = 0;
+        Array.from(tbody.querySelectorAll('tr')).forEach((row) => {
+          if (row === emptyRow) return;
+          let visible = selects.every((select) => !select.value || cellText(row, Number(select.dataset.col)) === select.value);
+          if (visible && track) {
+            visible = track.split('').every((col) => cellText(row, Number(col)) !== '-');
+          }
+          if (visible && query) {
+            visible = cellText(row, 0).toLowerCase().includes(query);
+          }
+          row.hidden = !visible;
+          row.classList.remove('top', 'alt');
+          if (visible) {
+            if (shown === 0) row.classList.add('top');
+            if (shown % 2 === 1) row.classList.add('alt');
+            shown += 1;
+          }
+        });
+        if (shown === 0) {
+          tbody.append(emptyRow);
+        } else if (emptyRow.parentNode) {
+          emptyRow.remove();
+        }
+        rowCount.textContent = 'Showing ' + shown + ' of ' + rows.length + ' methods';
+      }
 
-      tbody.innerHTML = '';
-      tbody.append(...rows);
-      formatCells();
+      function sortRows(index, order) {
+        rows.sort((a, b) => {
+          const aText = cellText(a, index);
+          const bText = cellText(b, index);
+          if (!isNumericColumn(index)) {
+            return order === 'asc' ? aText.localeCompare(bText) : bText.localeCompare(aText);
+          }
+          const aVal = parseValue(aText);
+          const bVal = parseValue(bText);
+          return order === 'asc' ? aVal - bVal : bVal - aVal;
+        });
+        tbody.innerHTML = '';
+        tbody.append(...rows);
+        applyFilters();
+      }
 
       headers.forEach((header, index) => {
         header.addEventListener('click', () => {
-          const rows = Array.from(tbody.querySelectorAll('tr'));
-          const isAscending = header.getAttribute('data-order') === 'asc';
-          const newOrder = isAscending ? 'desc' : 'asc';
-
-          headers.forEach(h => {
+          const current = header.getAttribute('data-order');
+          const newOrder = current ? (current === 'desc' ? 'asc' : 'desc') : (isNumericColumn(index) ? 'desc' : 'asc');
+          headers.forEach((h) => {
             h.classList.remove('sort-asc', 'sort-desc');
             h.removeAttribute('data-order');
           });
-
           header.classList.add(newOrder === 'asc' ? 'sort-asc' : 'sort-desc');
           header.setAttribute('data-order', newOrder);
-
-          const sortedRows = rows.sort((a, b) => {
-            const aText = a.children[index]?.textContent.trim() || '';
-            const bText = b.children[index]?.textContent.trim() || '';
-
-            if (!isNumericColumn(index)) {
-              return newOrder === 'asc'
-                ? aText.localeCompare(bText)
-                : bText.localeCompare(aText);
-            }
-
-            const aVal = parseValue(aText);
-            const bVal = parseValue(bText);
-
-            return newOrder === 'asc' ? aVal - bVal : bVal - aVal;
-          });
-
-          tbody.innerHTML = '';
-          tbody.append(...sortedRows);
-          formatCells();
+          sortRows(index, newOrder);
         });
       });
 
-      headers[defaultColumnIndex].classList.add('sort-desc');
-      headers[defaultColumnIndex].setAttribute('data-order', 'desc');
+      selects.concat([trackFilter]).forEach((select) => select.addEventListener('change', applyFilters));
+      nameFilter.addEventListener('input', applyFilters);
+      document.getElementById('resetFilters').addEventListener('click', () => {
+        selects.concat([trackFilter]).forEach((select) => { select.value = ''; });
+        nameFilter.value = '';
+        applyFilters();
+      });
+
+      formatCells();
+      sortRows(1, 'desc');
     });
   </script>
 </body>
