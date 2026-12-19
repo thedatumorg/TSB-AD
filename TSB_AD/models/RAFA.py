@@ -286,32 +286,31 @@ class RAFA(BaseDetector):
         med_dist = np.full(M, np.nan)  # median squared-L2 dist of in-radius
         # genuine neighbours (kNN-distance score; NaN -> filled at the end)
         resolved = np.zeros(M, dtype=bool)
+        best = {}  # row -> (cand, d): last successful Chroma candidates for
+        # rows awaiting a larger-k re-query (top-k truncated inside radius)
         cur_k = k_fetch
-        need_more = []  # rows truncated at top-k (resolved exactly below)
         while True:
             todo = np.where(~resolved)[0]
             if todo.size == 0:
                 break
             k_max = M - 1 if M > 1 else 1
             if cur_k >= k_max:
-                # HNSW cannot return k close to the collection size
-                # ("Cannot return the results in a contiguous 2D array");
-                # leave the remaining rows to the exact full-collection
-                # path below instead of re-querying.
+                # No room to grow k: commit the rows' last successful
+                # Chroma candidates below.
                 break
             k_cur = min(cur_k, k_max)
             try:
                 ids, dists = self._db.query_batch(Z[todo], k_cur)
-            except RuntimeError:
-                # HNSW cannot return this k reliably (k is a large fraction
-                # of the collection, e.g. dense regions full of near-
-                # duplicate windows -> "Cannot return the results in a
-                # contiguous 2D array"). Route every still-unresolved row
-                # to the exact full-collection numpy path below instead of
-                # crashing; that path is exact and always works.
-                need_more = list(todo)
+            except Exception as exc:
+                # Chroma/HNSW failed (e.g. "Cannot return the results in a
+                # contiguous 2D array" when k is a large fraction of the
+                # collection). Do NOT retry or bypass Chroma: report why it
+                # failed and keep the last successful Chroma candidates for
+                # the affected rows (committed below).
+                print(f"[RAFA] Chroma kNN query failed "
+                      f"(k={k_cur}, M={M}, {len(todo)} rows): {exc!r}; "
+                      f"keeping last successful Chroma candidates.")
                 break
-            need_more = []
             for j, i in enumerate(todo):
                 cand = ids[j]
                 d = dists[j]
@@ -332,14 +331,12 @@ class RAFA(BaseDetector):
                 cand, d = self._mutual_dedup(cand, d, W)  # IDs == positions
                 in_r = d <= radius
                 if in_r.all() and k_cur < k_max:
-                    # (k_cur == k_max is handled below by the exact
-                    # full-collection path — HNSW cannot return k that
-                    # large, so never re-query in the doubling loop.)
                     # top-k truncated: every returned genuine candidate is
                     # still inside the radius, so the true in-radius count
-                    # is larger than what we fetched. Re-query with a
-                    # bigger k (only for the affected rows).
-                    need_more.append(i)
+                    # is larger than what we fetched. Keep this Chroma
+                    # result as the fallback and re-query with a bigger k
+                    # (only for the affected rows).
+                    best[i] = (cand, d)
                     continue
                 s_in_r[i] = float(in_r.sum())
                 # Median distance of the in-radius genuine neighbours; if
@@ -349,52 +346,25 @@ class RAFA(BaseDetector):
                 med_dist[i] = (float(np.median(d[in_r])) if in_r.any()
                                else float(np.median(d)))
                 resolved[i] = True
-            if not need_more:
+            if len(best) == 0:
                 break
             if cur_k >= k_max:
-                # Exhausted the doubling room: stop querying HNSW (it
-                # cannot return k close to the collection size) and let
-                # the remaining rows fall through to the exact
-                # full-collection path below.
+                # Exhausted the doubling room (k == collection size - 1 is
+                # the largest meaningful fetch); commit the pending rows'
+                # last successful Chroma candidates below.
                 break
             cur_k = min(cur_k * 2, M)
-        # HNSW is approximate: rows whose full top-k fit inside the radius
-        # were still left unresolved (truncated). Resolve them by re-querying
-        # Chroma with k = the whole collection: HNSW returns the same
-        # deterministic top-k prefix, so a full-collection fetch is an exact
-        # kNN over the ingested chunk, with the same validity rules as the
-        # HNSW path (exclude self, exclude overlap |i-j| < W, d <= radius).
-        if len(need_more):
-            idx = np.asarray(need_more, dtype=np.int64)
-            # EXACT full-collection kNN in numpy. Chroma/HNSW cannot
-            # reliably return k close to the collection size (hnswlib
-            # raises "Cannot return the results in a contiguous 2D array"),
-            # and the collection holds exactly this chunk's M rows, so a
-            # direct pairwise computation is exact. Distances stay in
-            # squared-L2 units (Chroma "hnsw:space=l2"), comparable to the
-            # HNSW-path distances and the radius.
-            S = Z[idx].astype(np.float32)
-            Zf = Z.astype(np.float32)
-            nrm_q = (S ** 2).sum(axis=1, keepdims=True)
-            nrm_db = (Zf ** 2).sum(axis=1)
-            d2 = np.maximum(nrm_q + nrm_db[None, :] - 2.0 * (S @ Zf.T), 0.0)
-            ar = np.arange(M)[None, :]
-            valid = (idx[:, None] != ar) & (np.abs(idx[:, None] - ar) >= W)
-            d2 = np.where(valid, d2, np.inf)
-            in_r = d2 <= radius
-            s_in_r[idx] = in_r.sum(axis=1).astype(np.float64)
-            # Median in-radius (squared-L2) distance per row; NaN where a
-            # row had no genuine in-radius neighbour (filled below).
-            med_chunk = np.full(idx.shape[0], np.nan)
-            m_has = in_r.any(axis=1)
-            if m_has.any():
-                mm = in_r[m_has] & np.isfinite(d2[m_has])
-                with np.errstate(invalid="ignore"):
-                    med_chunk[m_has] = np.median(
-                        np.where(mm, d2[m_has], np.nan), axis=1)
-            if np.any(np.isnan(med_chunk)):
-                med_chunk[np.isnan(med_chunk)] = np.median(d2, axis=1)
-            med_dist[idx] = med_chunk
+        # Commit any rows whose last successful Chroma fetch was truncated
+        # (all returned candidates inside the radius) instead of leaving
+        # them at the zero score: the truncation only over-estimates the
+        # in-radius count for these rows, so committing their last fetched
+        # candidates under-estimates it — a conservative, Chroma-only
+        # resolution.
+        for i, (cand, d) in best.items():
+            in_r = d <= radius
+            s_in_r[i] = float(in_r.sum())
+            med_dist[i] = (float(np.median(d[in_r])) if in_r.any()
+                           else float(np.median(d)))
         # Baseline: average genuine neighbours within radius over the FULL
         # ingested collection, measured with this exact same query path
         # (HNSW fetch + genuine/overlap filter + radius filter). Using the
