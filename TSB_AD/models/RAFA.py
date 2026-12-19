@@ -285,6 +285,11 @@ class RAFA(BaseDetector):
             for j, i in enumerate(todo):
                 cand = ids[j]
                 d = dists[j]
+                # Drop invalid Chroma slots (negative ids / non-finite
+                # distances) before any use.
+                mask = (cand >= 0) & np.isfinite(d)
+                cand = cand[mask]
+                d = d[mask]
                 if cand.size == 0:
                     raise RuntimeError(
                         "RAFA: Chroma returned no candidates for this "
