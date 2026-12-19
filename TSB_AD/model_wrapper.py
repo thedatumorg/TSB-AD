@@ -8,7 +8,7 @@ from .utils.slidingWindows import find_length_rank
 Unsupervise_AD_Pool = ['FFT', 'SR', 'NORMA', 'Series2Graph', 'Sub_IForest', 'IForest', 'LOF', 'Sub_LOF', 'POLY', 'MatrixProfile', 'Sub_PCA', 'PCA', 'HBOS',
                         'Sub_HBOS', 'KNN', 'Sub_KNN','KMeansAD', 'KMeansAD_U', 'KShapeAD', 'COPOD', 'CBLOF', 'COF', 'EIF', 'RobustPCA', 'MMPAD', 'Lag_Llama', 'TimesFM', 'Chronos', 'MOMENT_ZS', 'TSPulse_ZS', 'Time_RCD', 'HSF_U', 'HSF_Causal', 'SRSA', 'TiFAD_ZS', 'KNN_MeanRef']
 Semisupervise_AD_Pool = ['Left_STAMPi', 'SAND', 'MCD', 'Sub_MCD', 'OCSVM', 'Sub_OCSVM', 'AutoEncoder', 'CNN', 'LSTMAD', 'TranAD', 'USAD', 'OmniAnomaly', 'PatchTST',
-                        'AnomalyTransformer', 'TimesNet', 'FITS', 'Donut', 'OFA', 'MOMENT_FT', 'M2N2', 'TSPulse_FT', 'xLSTMAD', 'CHARM', 'StreamVAE', 'HSF', 'PaAno_PAI', 'SHADE', 'TimeRCD_MAFT', 'AxonAD', 'VERITY_AD', 'Syntropic', 'Anlu', 'DualRefKNN', 'GravBits', 'DRkNN', 'TiFAD', 'TopoVoid_02B_Acoustic', 'PrismAD', 'NeuroPrism', 'Syntropic_MP']
+                        'AnomalyTransformer', 'TimesNet', 'FITS', 'Donut', 'OFA', 'MOMENT_FT', 'M2N2', 'TSPulse_FT', 'xLSTMAD', 'CHARM', 'StreamVAE', 'HSF', 'PaAno_PAI', 'SHADE', 'TimeRCD_MAFT', 'AxonAD', 'VERITY_AD', 'Syntropic', 'Anlu', 'DualRefKNN', 'GravBits', 'DRkNN', 'TiFAD', 'TopoVoid_02B_Acoustic', 'PrismAD', 'NeuroPrism', 'Syntropic_MP', 'MSGeomAD']
 
 Unsupervise_AD_Pool.append('VETime')
 
@@ -743,3 +743,7 @@ def run_VETime(data, variant, win_size=None, max_tokens=2048,
                       checkpoint=checkpoint, model_id=model_id, cache_dir=cache_dir,
                       win_size=win_size, max_tokens=max_tokens)
     return detector.zero_shot(data)
+def run_MSGeomAD(data_train, data_test, **kwargs):
+    from .models.MSGeomAD import run_MSGeomAD as _run
+    return _run(data_train, data_test, **kwargs).ravel()
+
