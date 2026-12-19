@@ -144,7 +144,7 @@ class RAFA(BaseDetector):
         else:
             raise ValueError(f"X must be 1D (n,) or 2D (n, d); got shape {X.shape}")
         max_window = self.slidingWindow
-        min_window = min(max_window, max(16, n // 4))  # CHARM-equivalent guard
+        min_window = min(max_window, n // 4)  # CHARM-equivalent guard
         fit = self._effective_window(n, max_window, self.n_neighbors, min_window)
         if fit is None:
             raise ValueError(
