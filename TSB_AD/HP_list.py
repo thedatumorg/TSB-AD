@@ -155,6 +155,8 @@ Optimal_Multi_algo_HP_dict = {
     'TiFAD': {'max_len': 10192},
     'TiFAD_ZS': {'max_len': 10192},
     'TopoVoid_02B_Acoustic': {},
+    'PrismAD': {},
+    'NeuroPrism': {'seed': 2024},
 }
 
 
@@ -367,4 +369,6 @@ Optimal_Uni_algo_HP_dict = {
     'TiFAD': {'max_len': 10192},
     'TiFAD_ZS': {'max_len': 10192},
     'TopoVoid_02B_Acoustic': {},
+    'PrismAD': {},
+    'NeuroPrism': {'seed': 2024},
 }

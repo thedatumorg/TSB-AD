@@ -8,7 +8,7 @@ from .utils.slidingWindows import find_length_rank
 Unsupervise_AD_Pool = ['FFT', 'SR', 'NORMA', 'Series2Graph', 'Sub_IForest', 'IForest', 'LOF', 'Sub_LOF', 'POLY', 'MatrixProfile', 'Sub_PCA', 'PCA', 'HBOS',
                         'Sub_HBOS', 'KNN', 'Sub_KNN','KMeansAD', 'KMeansAD_U', 'KShapeAD', 'COPOD', 'CBLOF', 'COF', 'EIF', 'RobustPCA', 'MMPAD', 'Lag_Llama', 'TimesFM', 'Chronos', 'MOMENT_ZS', 'TSPulse_ZS', 'Time_RCD', 'HSF_U', 'HSF_Causal', 'SRSA', 'TiFAD_ZS', 'KNN_MeanRef']
 Semisupervise_AD_Pool = ['Left_STAMPi', 'SAND', 'MCD', 'Sub_MCD', 'OCSVM', 'Sub_OCSVM', 'AutoEncoder', 'CNN', 'LSTMAD', 'TranAD', 'USAD', 'OmniAnomaly', 'PatchTST',
-                        'AnomalyTransformer', 'TimesNet', 'FITS', 'Donut', 'OFA', 'MOMENT_FT', 'M2N2', 'TSPulse_FT', 'xLSTMAD', 'CHARM', 'StreamVAE', 'HSF', 'PaAno_PAI', 'SHADE', 'TimeRCD_MAFT', 'AxonAD', 'VERITY_AD', 'Syntropic', 'Anlu', 'DualRefKNN', 'GravBits', 'DRkNN', 'TiFAD', 'TopoVoid_02B_Acoustic']
+                        'AnomalyTransformer', 'TimesNet', 'FITS', 'Donut', 'OFA', 'MOMENT_FT', 'M2N2', 'TSPulse_FT', 'xLSTMAD', 'CHARM', 'StreamVAE', 'HSF', 'PaAno_PAI', 'SHADE', 'TimeRCD_MAFT', 'AxonAD', 'VERITY_AD', 'Syntropic', 'Anlu', 'DualRefKNN', 'GravBits', 'DRkNN', 'TiFAD', 'TopoVoid_02B_Acoustic', 'PrismAD', 'NeuroPrism']
 
 def run_Unsupervise_AD(model_name, data, **kwargs):
     try:
@@ -721,3 +721,12 @@ def run_TopoVoid_02B_Acoustic(data_train, data_test, **kwargs):
         ) from exc
     score = run_TopoVoid_02B_Acoustic_Semisupervised(data_train, data_test, **kwargs)
     return np.asarray(score).ravel()
+def run_PrismAD(data_train, data_test, **kwargs):
+    from .models.PrismAD import run_PrismAD_Semisupervised
+    return run_PrismAD_Semisupervised(data_train, data_test, **kwargs).ravel()
+
+
+def run_NeuroPrism(data_train, data_test, **kwargs):
+    from .models.NeuroPrism import run_NeuroPrism_Semisupervised
+    return run_NeuroPrism_Semisupervised(data_train, data_test, **kwargs).ravel()
+
