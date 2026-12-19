@@ -42,6 +42,7 @@ setup(
     python_requires='>=3.8',  # Minimum version requirement of the package
     entry_points={},
     license="Apache-2.0 license",
+    package_data={'TSB_AD.models': ['relay/Relay.pt', 'relay/schemas.json']},
     include_package_data=True,  # Whether to include non-code files in the package
     zip_safe=False,  # Whether the package can be run out of a zip file
 )
