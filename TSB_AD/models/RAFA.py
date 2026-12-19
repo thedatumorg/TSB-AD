@@ -40,7 +40,6 @@ from __future__ import annotations
 import shutil
 import tempfile
 import uuid
-from bisect import bisect_left as _bisect_left, insort as _bisect_insert
 
 import numpy as np
 
@@ -221,40 +220,20 @@ class RAFA(BaseDetector):
         """Keep a mutually W-separated subset of candidate rows.
 
         ``cand`` holds the candidates' GLOBAL series positions (they are
-        the ingestion IDs), so the values themselves are used for the
-        W-separation test.
-
-        The genuine filter only ensures each candidate is >= W away from
-        the *query* row; it does NOT separate candidates from each other.
-        Sustained anomaly segments return many mutually near-duplicate
-        neighbours (< W apart), which would be counted as repeated noise.
-        Greedy keep: sort by distance, accept a candidate only if it is
-        >= W away from every already-accepted one.
-
-        O(n log n): after sorting by distance, use a sorted list of
-        accepted positions and binary-search for any accepted position
-        within [cand-W+1, cand+W-1].
+        the ingestion IDs). Sort the pairs by ID, then walk them in order
+        keeping a candidate only when it is >= W away from the last kept
+        one. This drops sustained-anomaly clusters of near-duplicate
+        neighbours (< W apart) that the genuine filter (separation from
+        the query row) does not separate from each other.
         """
-        n = cand.size
-        if n <= 1:
-            return cand, d
-        order = np.argsort(d, kind="stable")
+        order = np.argsort(cand, kind="stable")
         c = cand[order]
         dd = d[order]
-        # Greedy with sorted-list membership check
-        kept_c = []  # accepted positions (sorted insert)
-        keep_mask = np.zeros(n, dtype=bool)
-        for j in range(n):
-            val = c[j]
-            lo = val - W + 1
-            hi = val + W - 1
-            # Binary search in kept_c for any value in [lo, hi]
-            pos = _bisect_left(kept_c, lo)
-            if pos < len(kept_c) and kept_c[pos] <= hi:
-                continue  # conflict with an already-kept candidate
-            keep_mask[j] = True
-            _bisect_insert(kept_c, val)
-        return c[keep_mask], dd[keep_mask]
+        kept = [0]  # indices into c/dd of kept rows (first one always kept)
+        for j in range(1, c.size):
+            if c[j] - c[kept[-1]] >= W:
+                kept.append(j)
+        return c[kept], dd[kept]
 
     def _score_windows(self, Z, radius, gidx):
         """Per-window anomaly score: relative sample-count deficit.
