@@ -214,96 +214,6 @@ class RAFA(BaseDetector):
                        'calib_med_dist': med_dist}
         return radius, med_dist
 
-    # ------------------------------------------------------------------ #
-    def _calibrate_chroma(self, Z_list, idx_list, run_id):
-        """Fallback calibration THROUGH CHROMA (same ingest + query path
-        used for scoring) when ``_calibrate_pooled`` has nothing to work
-        with (degenerate series: no chunk has >= 2 mutually genuine
-        windows, e.g. n == W -> a single window).
-
-        All chunks' windows are ingested into ONE collection with their
-        GLOBAL start positions as IDs (unique, collision-free, same
-        scheme as the scoring pass), then sampled rows are kNN-queried
-        exactly like ``_score_windows`` (drop the row itself, drop
-        overlaps |dt| < W). For a genuinely degenerate series no such
-        genuine neighbour can exist in the WHOLE collection — relaxing
-        the filter there would fabricate neighbours that are guaranteed
-        absent, so instead the row's own chroma distance (self / closest
-        overlap) is used as the only available distance sample. The
-        resulting radius stays valid for scoring: it only ever *shrinks*
-        the in-radius neighbour set relative to the main path.
-        """
-        W = self.slidingWindow
-        k = self.n_neighbors
-        s_target = self.calib_samples
-        per = max(2, s_target // max(len(Z_list), 1))
-        total_rows = int(sum(int(Z.shape[0]) for Z in Z_list))
-        # Same k_fetch formula as _score_windows, over the FULL collection
-        # (HNSW cannot return k close to the collection size -> cap).
-        k_max = max(1, total_rows - 1) if total_rows > 1 else 1
-        k_fetch = max(k, min(k + 2 * W + self.margin, total_rows)) \
-            if total_rows > 1 else max(k, 1)
-        k_fetch = min(k_fetch, k_max)
-        self._db_dir = tempfile.mkdtemp(prefix="rafa_calib_")
-        self._db = VectorDB(path=self._db_dir)
-        self._db.set_collection(name=f"rafa_{run_id}")
-        dists = []  # squared-L2 distance samples within the radius
-        try:
-            gidx_all = []
-            for Zc, idxc in zip(Z_list, idx_list):
-                gidx_all.append(np.asarray(idxc))
-            # Ingest every chunk (global positions as IDs; no collisions).
-            all_Z = []
-            all_g = []
-            for Zc, g in zip(Z_list, gidx_all):
-                all_Z.append(Zc)
-                all_g.append([str(int(v)) for v in g])
-            self._db.ingest(
-                np.concatenate(all_Z, axis=0), ids=[i for ids in all_g for i in ids])
-            # Sampled kNN through the SAME chroma query path as scoring.
-            for Zc, idxc in zip(Z_list, idx_list):
-                M = Zc.shape[0]
-                gidx = np.asarray(idxc)
-                grid = np.arange(0, M, W)
-                m = min(per, grid.size)
-                sel = grid if m == grid.size else grid[np.unique(
-                    np.linspace(0, grid.size - 1, m).astype(int))]
-                ids, darr = self._db.query_batch(Zc[sel], k_fetch)
-                for j, i in enumerate(sel):
-                    cand = ids[j]
-                    d = darr[j]
-                    mask = (cand >= 0) & np.isfinite(d)
-                    cand = cand[mask]
-                    d = d[mask]
-                    genuine = (cand != gidx[i]) & (np.abs(cand - gidx[i]) >= W)
-                    if genuine.any():
-                        g_d = d[genuine]
-                    else:
-                        # Degenerate: no genuine neighbour anywhere in the
-                        # collection -> use the row's own distance (the only
-                        # distance chroma can report for it).
-                        g_d = d
-                    if g_d.size:
-                        med_i = float(np.median(g_d))
-                        dists.append(med_i)
-        finally:
-            self.close()
-        if not dists:
-            raise ValueError(
-                "RAFA calibration failed: chroma fallback produced no "
-                "distance samples for any calibration window of the series")
-        d_pool = np.asarray(dists, dtype=np.float64)
-        d_pool[d_pool < 1e-7] = 0.0
-        pct = self.radius_percentile * 100
-        radius = float(np.percentile(d_pool, pct))
-        if radius <= 1e-9:
-            pos = d_pool[d_pool > 0]
-            radius = (float(pos[0]) if pos.size > 0 else 1e-9) * 0.5
-        radius = max(radius, 1e-9)
-        med_dist = float(np.median(d_pool[d_pool <= radius]))
-        self._calib = {'radius': radius, 'n_sample': len(dists),
-                       'calib_med_dist': med_dist}
-        return radius, med_dist
 
     # ------------------------------------------------------------------ #
     @staticmethod
@@ -521,6 +431,16 @@ class RAFA(BaseDetector):
         elif X.ndim != 2:
             raise ValueError(f"X must be 1D (n,) or 2D (n, d); got shape {X.shape}")
         n = X.shape[0]
+        # FAIL FAST: calibration needs >= 2 genuinely (W-separated) windows,
+        # i.e. starts 0 and W must both fit => n >= 2W. Series shorter than
+        # that cannot be scored — tell the caller up front.
+        if n < 2 * self.slidingWindow:
+            raise ValueError(
+                f"series length {n} is too short for RAFA window "
+                f"{self.slidingWindow}: at least {2 * self.slidingWindow} "
+                f"samples are required so every window has a non-overlapping "
+                f"genuine neighbour for calibration. Use a smaller "
+                f"slidingWindow or provide a longer series.")
         max_chunk = max(self.max_chunk, self.slidingWindow + 1)
         # ---- 1) per-chunk windowing (window-continuous) --------------- #
         # Chunks must be window-continuous: stride = max_chunk - W + 1 so
@@ -543,16 +463,10 @@ class RAFA(BaseDetector):
         # experiments on the same series) can never share or collide on a
         # collection name.
         run_id = uuid.uuid4().hex[:8]
-        try:
-            radius, calib_med = self._calibrate_pooled([c[1] for c in chunks],
-                                                       [c[2] for c in chunks])
-        except ValueError:
-            # Degenerate series (no chunk has >= 2 genuine neighbours,
-            # e.g. n == W). Calibrate through CHROMA — the same ingest +
-            # query path used for scoring — instead of a separate numpy
-            # recompute.
-            radius, calib_med = self._calibrate_chroma(
-                [c[1] for c in chunks], [c[2] for c in chunks], run_id)
+        # (n < 2W already raised above, so pooled calibration always has
+        # at least one genuine (W-separated) neighbour pair to work with.)
+        radius, calib_med = self._calibrate_pooled([c[1] for c in chunks],
+                                                   [c[2] for c in chunks])
         # ---- 3) per-chunk scoring with isolated vector DBs -------------- #
         s_in_r_parts = []
         med_dist_parts = []

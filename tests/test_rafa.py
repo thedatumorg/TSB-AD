@@ -6,8 +6,8 @@ Covers:
   2. Calibration: radius = P50 of the kNN squared-L2 distance sample
      (checked against a brute-force recompute).
   3. Spike detection: a level spike must score above quiet segments.
-  4. Edge cases: n < W must raise; n == W must run and produce finite
-     scores.
+  4. Edge cases: series shorter than 2W must raise an actionable error
+     (too short for RAFA calibration with that window).
   5. Scoring path: per-window count vs. brute force (Chroma/HNSW
      path), on a small series.
 
@@ -140,14 +140,21 @@ def test_shorter_than_window_raises():
     assert raised, "expected ValueError for n < W"
 
 
-def test_minimum_length_runs():
+def test_too_short_for_window_raises():
     W = 16
-    # n = W  =>  M = 1 window.  Must run and produce finite scores.
+    # n = W < 2W => the single window has no genuine (W-separated)
+    # neighbour, so calibration cannot run: fit() must raise up front,
+    # telling the caller to use a shorter window or a longer series.
     x = np.random.default_rng(3).normal(0, 1, W)
-    d = RAFA(slidingWindow=W).fit(x)
-    assert d.decision_scores_.shape == (W,)
-    assert np.isfinite(d.decision_scores_).all()
-    d.close()
+    d = RAFA(slidingWindow=W)
+    try:
+        d.fit(x)
+        raised = False
+    except ValueError:
+        raised = True
+    finally:
+        d.close()
+    assert raised, "expected ValueError for n < 2W"
 
 
 # --------------------------------------------------------------------------- #
