@@ -362,14 +362,10 @@ class RAFA(BaseDetector):
         # (HNSW fetch + genuine/overlap filter + radius filter). Using the
         # collection mean (not a separate sampled estimate) keeps calibration
         # and scoring fully consistent.
-        # Isolated rows (no genuine neighbour at all, e.g. tiny series)
-        # get the most anomalous distance score: fill their NaN median
-        # with the largest finite median seen in this chunk.
-        nan_rows = ~np.isfinite(med_dist)
-        if nan_rows.any():
-            fill = (np.nanmax(med_dist) if np.isfinite(med_dist).any()
-                    else radius)
-            med_dist[nan_rows] = fill
+        # Isolated rows (no genuine neighbour at all): assign the radius
+        # itself — the maximum distance at which a neighbour would still
+        # have been counted in-radius — instead of an arbitrary chunk max.
+        med_dist[~np.isfinite(med_dist)] = radius
         return s_in_r, med_dist  # combined into the score in fit()
 
     # ------------------------------------------------------------------ #
