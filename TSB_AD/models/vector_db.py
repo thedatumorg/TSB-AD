@@ -61,7 +61,7 @@ class VectorDB:
             metadata={
                 "hnsw:space": "l2",
                 "hnsw:construction_ef": 200,
-                "hnsw:M": 16,
+                "hnsw:M": 64,
                 "hnsw:search_ef": search_ef,
             },
         )
