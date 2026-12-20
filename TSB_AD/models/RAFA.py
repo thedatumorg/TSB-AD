@@ -167,7 +167,7 @@ class RAFA(BaseDetector):
 
         The baseline count (``median_s_in_r``) is measured on the
         CALIBRATION data: for every sampled row, count how many of its
-        genuine neighbours (from ``dist_pool``) fall within the radius.
+        genuine neighbours (from ``d2_list``) fall within the radius.
         It is never aggregated over the inference set.
 
         Returns ``(radius, med_dist, median_s_in_r)``: the global radius,
@@ -178,10 +178,10 @@ class RAFA(BaseDetector):
         W = self.slidingWindow
         s_target = self.calib_samples
         per = max(2, s_target // max(len(Z_list), 1))
-        parts = []     # pooled genuine kNN distances (radius estimation)
-        dist_pool = []  # PER-ROW arrays of all finite genuine squared-L2
-        # distances — the single pool reused for the median distance AND
-        # for counting how many samples each row has within the radius
+        parts = []    # pooled genuine kNN distances (radius estimation)
+        d2_list = []  # FULL (m, m) squared-L2 distance matrices (one per
+        # chunk) — the row structure is preserved so the per-row in-radius
+        # count is measured per calibration row, not per chunk
         for Z in Z_list:
             M = Z.shape[0]
             grid = np.arange(0, M, W)
@@ -201,11 +201,10 @@ class RAFA(BaseDetector):
             d = d[np.isfinite(d)]
             if d.size:
                 parts.append(d)
-                # One per-row array of EVERY finite genuine distance
-                # (diagonal is inf, off-diagonals are the pairs): this is
-                # the single pool reused for the median AND for counting
-                # how many samples each row has within the radius.
-                dist_pool.append(d2[np.isfinite(d2)])
+                # Keep the FULL (m, m) matrix (diagonal = inf) so the row
+                # structure survives: a flattened array would let us only
+                # count in-radius pairs for the whole chunk, not per row.
+                d2_list.append(d2)
         if not parts:
             raise ValueError(
                 "RAFA calibration failed: no calibration samples with >= 2 "
@@ -222,13 +221,16 @@ class RAFA(BaseDetector):
         # within the radius. Always non-empty: the radius is a percentile
         # of these very distances, so a fixed share of the pool is <= it
         # (and if the radius is 0, the pool is all zeros, still <= radius).
-        dists = np.concatenate(dist_pool)
+        # 1) all genuine pair distances (finite off-diagonals across every
+        # chunk), for the median distance. Always non-empty: the radius is a
+        # percentile of these very distances, so a fixed share is <= it.
+        dists = np.concatenate([d2[np.isfinite(d2)] for d2 in d2_list])
         med_dist = float(np.median(dists[dists <= radius]))
-        # Baseline in-radius count: from the SAME dist_pool (no separate
-        # pool) — per row, the number of samples within the radius, then
-        # the MEDIAN across calibration rows.
-        per_row = np.array([np.count_nonzero(arr <= radius)
-                            for arr in dist_pool], dtype=np.float64)
+        # 2) per calibration ROW, count how many of its genuine neighbours
+        # fall within the radius (the diagonal is inf, so it never counts),
+        # then take the MEDIAN across all calibration rows.
+        per_row = np.concatenate(
+            [(d2 <= radius).sum(axis=1) for d2 in d2_list]).astype(np.float64)
         median_s_in_r = max(float(np.median(per_row)), 0.0)
         return radius, med_dist, median_s_in_r
 
