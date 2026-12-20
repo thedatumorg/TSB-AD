@@ -14,7 +14,6 @@ Calibration (fit time)
 4. ``median_s_in_r`` = MEDIAN, over the sampled calibration rows, of the
    number of their genuine neighbours within the radius (baseline count;
    measured on calibration data, never on the inference set).
-   ``max_s_in_r`` = MAX of that same per-row in-radius count (the scale).
 
 Scoring
 -------
@@ -22,21 +21,15 @@ For every window, fetch enough candidates from HNSW to survive
 same-series overlap filtering (``|dt| < W`` excluded), then use **all**
 remaining genuine neighbours:
 
-    s_in_r   = # genuine neighbours within radius (per window)
-    med_dist = median squared-L2 distance of the in-radius neighbours
+    count   = # genuine neighbours within radius
+    score   = max(0, 1 - count / median_s_in_r)       # ReLU: score in [0, 1]
 
     median_s_in_r is the MEDIAN in-radius count measured on the CALIBRATION
     rows (calibration data — never aggregated over the inference set).
 
-    density score  = (C / (max_s_in_r - median_s_in_r)^3)
-                     * (median_s_in_r - s_in_r)^3
-    distance score = (C / (radius - calib_med)^3)
-                     * (med_dist - calib_med)^3   (clamped at 0)
-
-  Both are CUBED (scaled by the same factor C, default 100) and measured
-  against CALIBRATION statistics. The density component is unclipped (can be
-  negative when denser than baseline); the distance component is clamped at
-  0 (always non-negative). final = mean of the enabled components.
+    score = 0  -> as many neighbours as the calibration median (normal)
+    score > 0  -> fewer neighbours than the calibration median (anomalous)
+    score = 1  -> no genuine neighbour within radius
 
 ``decision_scores_`` uses the higher-is-more-anomalous convention
 (expected by the benchmark metrics).
@@ -80,30 +73,19 @@ class RAFA(BaseDetector):
         smaller).
     margin : int
         Extra neighbours fetched beyond ``k + 2W`` for HNSW recall.
-    C : float
-        Global scaling factor applied to both the density and distance
-        score components (which are cubed and unclipped). Defaults to 100
-        (also exposed as the RAFA class attribute ``C``).
     contamination : float
         Passed to BaseDetector for API compatibility; unused (the metric
         layer sweeps thresholds).
     """
 
-    # Global scaling factor for both score components (see fit()). Exposed
-    # as a class attribute so it can be read/overridden globally; the
-    # constructor param below defaults to this value.
-    C = 100.0
-
     def __init__(self, slidingWindow=100, n_neighbors=100,
                  radius_percentile=0.15, calib_samples=1000,
                  margin=20, n_jobs=1, contamination=0.1, max_chunk=100_000,
-                 use_density=True, use_knn_distance=False, C=100.0):
+                 use_density=True, use_knn_distance=False):
         super().__init__(contamination=contamination)
-        self.C = float(C)
-        # Score toggles: final score = mean of the enabled components
-        # (density is cubed and unclipped; kNN-distance is cubed and clamped
-        # at 0; C, default 100, scales them and is also exposed as the RAFA
-        # class attribute ``C``).
+        # Score toggles: final score = mean of the enabled components.
+        #   use_density       -> ReLU(1 - count_in_radius / median_count_in_radius)
+        #   use_knn_distance  -> ReLU(median_dist_in_radius / calib_median_dist - 1)
         # (if both are off we fall back to density so a run never degrades)
         self.use_density = bool(use_density)
         self.use_knn_distance = bool(use_knn_distance)
@@ -188,12 +170,10 @@ class RAFA(BaseDetector):
         genuine neighbours (from ``d2_list``) fall within the radius.
         It is never aggregated over the inference set.
 
-        Returns ``(radius, med_dist, median_s_in_r, max_s_in_r)``: the
-        global radius, the median squared-L2 distance of the pooled
-        calibration pairs within it (baseline for the kNN-distance score),
-        the MEDIAN in-radius neighbour count over the calibration rows
-        (baseline for the density score), and the MAX of that same per-row
-        in-radius count (the density scale).
+        Returns ``(radius, med_dist, median_s_in_r)``: the global radius,
+        the median squared-L2 distance of the pooled calibration pairs
+        within it (baseline for the kNN-distance score), and the MEDIAN
+        in-radius neighbour count over the calibration rows.
         """
         W = self.slidingWindow
         s_target = self.calib_samples
@@ -252,8 +232,7 @@ class RAFA(BaseDetector):
         per_row = np.concatenate(
             [(d2 <= radius).sum(axis=1) for d2 in d2_list]).astype(np.float64)
         median_s_in_r = max(float(np.median(per_row)), 0.0)
-        max_s_in_r = float(per_row.max())
-        return radius, med_dist, median_s_in_r, max_s_in_r
+        return radius, med_dist, median_s_in_r
 
 
     # ------------------------------------------------------------------ #
@@ -278,20 +257,25 @@ class RAFA(BaseDetector):
         return c[kept], dd[kept]
 
     def _score_windows(self, Z, radius, gidx):
-        """Per-window raw features: in-radius count and neighbour distance.
+        """Per-window anomaly score: relative sample-count deficit.
 
         For each window, fetch enough candidates from HNSW to survive
         same-series overlap filtering, drop the row itself and overlaps
-        (|dt| < W), then consider **all** remaining genuine neighbours:
+        (|dt| < W), then count **all** remaining genuine neighbours:
 
             s_in_r_i = # genuine neighbours within radius (squared L2)
-            med_dist_i = median squared-L2 distance of those neighbours
 
-        The anomaly score is NOT computed here — ``fit()`` rescales these
-        against the CALIBRATION baselines (median/max in-radius count,
-        median neighbour distance and the radius, all from calibration data
-        and never aggregated over the inference set) into the final cubed
-        density and kNN-distance components.
+        The anomaly score is the relative deficit from the calibration
+        baseline (median_s_in_r = MEDIAN in-radius count over the
+        calibration rows — NOT aggregated over the inference set):
+
+            score_i = max(0, 1 - (s_in_r_i / median_s_in_r))
+
+            score = 0 -> as many neighbours as the calibration median (normal)
+            score > 0 -> fewer neighbours than the calibration median (anomalous)
+            score = 1 -> no genuine neighbour within radius
+
+        The score range is [0, 1]; higher is more anomalous.
         """
         M = Z.shape[0]
         W = self.slidingWindow  # timestep units (Z may be (M, d*W) when multivariate)
@@ -447,7 +431,7 @@ class RAFA(BaseDetector):
         run_id = uuid.uuid4().hex[:8]
         # (n < 2W already raised above, so pooled calibration always has
         # at least one genuine (W-separated) neighbour pair to work with.)
-        radius, calib_med, median_s_in_r, max_s_in_r = self._calibrate_pooled([c[1] for c in chunks])
+        radius, calib_med, median_s_in_r = self._calibrate_pooled([c[1] for c in chunks])
         # ---- 3) per-chunk scoring with isolated vector DBs -------------- #
         s_in_r_parts = []
         med_dist_parts = []
@@ -469,39 +453,25 @@ class RAFA(BaseDetector):
         s_in_r = np.concatenate(s_in_r_parts)
         med_dist = np.concatenate(med_dist_parts)
         # ---- 4) baselines + rescale -------------------------------------- #
-        # Density baseline/scale: MEDIAN and MAX in-radius count over the
-        # calibration rows (from _calibrate_pooled — calibration data, NOT
-        # aggregated over the inference set).
-        # kNN-distance baseline/scale: median of the pooled calibration
-        # distances within the radius and the radius itself (from
-        # _calibrate_pooled).
-        # Both scores are CUBED relative deviations scaled by the same global
-        # factor self.C. The density component stays unclipped (can go
-        # negative when denser than baseline); the distance component is
-        # clamped at 0 so it is always non-negative.
-        eps = 1e-12
-        # Density score:
-        #   density score = (C / (max_s_in_r - median_s_in_r)^3)
-        #                   * (median_s_in_r - s_in_r)^3
-        #   baseline = calibration median, scale = calibration max, both
-        #   measured on the calibration rows (never the inference set).
-        #   s_in_r < median  -> positive (sparser  -> more anomalous)
-        #   s_in_r > median  -> negative (denser than the normal baseline)
-        den_dens = max(max_s_in_r - median_s_in_r, eps)
-        dens_score = (self.C / den_dens ** 3) * (median_s_in_r - s_in_r) ** 3
-        # kNN-distance score:
-        #   distance score = (C / (radius - calib_med)^3)
-        #                    * (med_dist - calib_med)^3
-        #   med_dist > calib_med -> positive (further out -> more anomalous)
-        #   Always non-negative: any negative values are clamped to 0.
-        den_dist = max(radius - calib_med, eps)
-        dist_score = (self.C / den_dist ** 3) * (med_dist - calib_med) ** 3
-        dist_score = np.maximum(dist_score, 0.0)
+        # Density baseline: MEDIAN in-radius count over the calibration
+        # rows (from _calibrate_pooled — calibration data, NOT aggregated
+        # over the inference set).
+        # kNN-distance baseline: median of the pooled calibration distances
+        # within the radius (computed in _calibrate_pooled).
+        calib_med = max(calib_med, 1e-12)
+        # Density score: relative neighbour-count deficit.
+        if median_s_in_r < 1e-12:
+            dens_score = np.ones_like(s_in_r)
+        else:
+            dens_score = np.maximum(1.0 - s_in_r / median_s_in_r, 0.0)
+        dens_score = np.where(np.isfinite(dens_score), dens_score, 1.0)
+        # kNN-distance score: relative median-distance inflation, lower-clipped at 0.
+        dist_score = np.maximum(med_dist / calib_med - 1.0, 0.0)
+        dist_score = np.where(np.isfinite(dist_score), dist_score, 1.0)
         # Final score: mean of the enabled components (see __init__).
         parts = [p for p, on in ((dens_score, self.use_density),
                                  (dist_score, self.use_knn_distance)) if on]
         win_score = np.mean(parts, axis=0)
-        win_score = np.where(np.isfinite(win_score), win_score, 0.0)
         # ---- 5) fold window scores back onto the series timeline -------- #
         # Center-join: each window's score is placed at the window CENTER
         # (start + W//2). With window-continuous chunking, centers of
