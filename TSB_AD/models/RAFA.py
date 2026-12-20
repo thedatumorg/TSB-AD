@@ -463,7 +463,7 @@ class RAFA(BaseDetector):
         if median_s_in_r < 1e-12:
             dens_score = np.ones_like(s_in_r)
         else:
-            dens_score = np.maximum(1.0 - s_in_r / median_s_in_r, 0.0)
+            dens_score = 1.0 - s_in_r / median_s_in_r
         dens_score = np.where(np.isfinite(dens_score), dens_score, 1.0)
         # kNN-distance score: relative median-distance inflation, lower-clipped at 0.
         dist_score = np.maximum(med_dist / calib_med - 1.0, 0.0)
