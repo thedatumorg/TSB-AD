@@ -325,12 +325,14 @@ class RAFA(BaseDetector):
                 d = d[genuine]
                 if d.size == 0:
                     resolved[i] = True
+                    best.pop(i, None)
                     continue
                 in_r = d <= radius
                 if not in_r.any():
                     # Isolated row: no genuine neighbour in radius.
                     # (med_dist keeps its initial value, radius.)
                     resolved[i] = True
+                    best.pop(i, None)
                     continue
                 # top-k truncated: every returned genuine candidate is
                 # still inside the radius, so the true in-radius count is
@@ -347,6 +349,10 @@ class RAFA(BaseDetector):
                 s_in_r[i] = float(cand.size)
                 med_dist[i] = float(np.median(d))
                 resolved[i] = True
+                # Drop any stale truncated entry from the previous round so
+                # the final commit loop below cannot overwrite this correct
+                # count with the old (smaller) one.
+                best.pop(i, None)
             if len(best) == 0:
                 break
             if cur_k >= k_max:
