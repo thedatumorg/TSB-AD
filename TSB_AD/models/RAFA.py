@@ -67,11 +67,6 @@ class RAFA(BaseDetector):
         Percentile (as a fraction, e.g. 0.10 -> P10, 0.05 -> P5,
         0.02 -> P2) of the sampled pairwise kNN distances that defines
         the scoring radius used to count points within reach.
-        Saturation correction: calibration rows where EVERY genuine
-        neighbour lies inside the radius have a maxed-out in-radius
-        count, misleading as a baseline. The baseline ``s_in_r`` is
-        therefore taken at ``50 + 100 * frac_sat`` percentile (above the
-        median) rather than the median itself.
     calib_samples : int
         Maximum number of rows sampled for the pairwise-distance
         calibration (default 1000; the whole collection is used if it is
@@ -232,20 +227,11 @@ class RAFA(BaseDetector):
         dists = np.concatenate([d2[np.isfinite(d2)] for d2 in d2_list])
         med_dist = float(np.median(dists[dists <= radius]))
         # 2) per calibration ROW, count how many of its genuine neighbours
-        # fall within the radius (the diagonal is inf, so it never counts).
+        # fall within the radius (the diagonal is inf, so it never counts),
+        # then take the MEDIAN across all calibration rows.
         per_row = np.concatenate(
             [(d2 <= radius).sum(axis=1) for d2 in d2_list]).astype(np.float64)
-        # Saturation correction: a row where EVERY genuine neighbour lies
-        # within the radius has a saturated (maxed-out) count, which is
-        # misleading as a baseline.  The baseline is therefore taken at a
-        # percentile that many points ABOVE the median (the 50th):
-        # pct_eff = 50 + 100 * (saturated_rows / total_rows), capped at 100.
-        sat = np.concatenate([
-            ((d2 <= radius).sum(axis=1) == np.isfinite(d2).sum(axis=1))
-            for d2 in d2_list])
-        frac_sat = float(sat.sum()) / sat.size
-        pct_s_in_r = min(100.0, 50.0 + 100.0 * frac_sat)
-        median_s_in_r = max(float(np.percentile(per_row, pct_s_in_r)), 0.0)
+        median_s_in_r = max(float(np.median(per_row)), 0.0)
         return radius, med_dist, median_s_in_r
 
 
