@@ -2,7 +2,7 @@
 
 Covers:
   1. Score shape/finiteness and bounds: default (density-only) score =
-     2.0 * max(0, 1 - count/avg) (cap ablation), so 0 <= score <= 2.
+     max(0, 1 - count/median_s_in_r), so 0 <= score <= 1.
   2. Calibration: radius = P50 of the kNN squared-L2 distance sample
      (checked against a brute-force recompute).
   3. Spike detection: a level spike must score above quiet segments.
@@ -41,9 +41,9 @@ def test_scores_shape_and_bounds():
     s = d.decision_scores_
     assert s.shape == (len(x),)
     assert np.isfinite(s).all()
-    # Default = density only: score = 2.0 * max(0, 1 - count/avg) in [0, 2]
-    # (cap ablation rescales density to [0, 2]; see RAFA.fit).
-    assert s.max() <= 2.0 + 1e-9
+    # Default = density only: score = max(0, 1 - count/median_s_in_r) in [0, 1]
+    # (median_s_in_r = median in-radius count over the calibration rows).
+    assert s.max() <= 1.0 + 1e-9
     assert s.min() >= 0.0  # ReLU clamped
     d.close()
 
@@ -86,19 +86,20 @@ def test_calibration_matches_brute_force():
     n_calib = 200
     rng = np.random.default_rng(1)
     x = np.cumsum(rng.normal(0, 1, 3000))
-    d = RAFA(slidingWindow=W, n_neighbors=k, calib_samples=n_calib).fit(x)
-    cal = d._calib
-    assert set(cal) == {'radius', 'avg_samples_in_radius', 'n_sample'}
-    M = len(x) - W + 1
-        # pooled calibration samples up to calib_samples rows
-    assert cal['n_sample'] == min(n_calib, M)
-    assert np.isfinite(cal['avg_samples_in_radius']) and cal['avg_samples_in_radius'] > 0.0
+    # Calibration is exposed as RETURN VALUES (no stored _calib state):
+    # radius, med_dist, median_s_in_r (median in-radius count, calib rows).
+    d = RAFA(slidingWindow=W, n_neighbors=k, calib_samples=n_calib)
+    Z, _ = d._make_windows(x)
+    radius, med_dist, median_s_in_r = d._calibrate_pooled([Z])
+    assert radius > 0.0 and np.isfinite(radius)
+    assert np.isfinite(med_dist) and med_dist >= 0.0
+    assert np.isfinite(median_s_in_r) and median_s_in_r > 0.0
 
     d2s = _knn_dist_sample(x, W, k, n_calib)  # squared-L2, same as Chroma
     # radius = P(radius_percentile*100); default radius_percentile=0.15 -> P15
     pct = d.radius_percentile * 100
     p = float(np.percentile(d2s, pct))
-    assert abs(cal['radius'] / p - 1.0) < 0.02, (cal['radius'], p)
+    assert abs(radius / p - 1.0) < 0.02, (radius, p)
     d.close()
 
 
@@ -160,15 +161,15 @@ def test_too_short_for_window_raises():
 # --------------------------------------------------------------------------- #
 # 5. Scoring path vs. brute force
 # --------------------------------------------------------------------------- #
-def _brute_window_scores(x, W, k, radius, avg_count, margin=20):
-    """Per-window score = max(0, 1 - count/avg_count), brute force.
+def _brute_window_scores(x, W, k, radius, median_count, margin=20):
+    """Per-window score = max(0, 1 - count/median_count), brute force.
 
     Mirrors RAFA._score_windows: fetch the top ``k_fetch`` candidates
     (including self/overlaps), drop non-genuine rows, and count ALL
     remaining genuine neighbours within radius:
 
         s_in_r_i  = # genuine neighbours within radius (squared L2)
-        score_i   = max(0, 1 - s_in_r_i / avg_count)
+        score_i   = max(0, 1 - s_in_r_i / median_count)
 
     Windows are RAW (un-normalized), matching RAFA._make_windows — the
     detector no longer z-scores each window (see RAFA module docstring).
@@ -205,9 +206,9 @@ def _brute_window_scores(x, W, k, radius, avg_count, margin=20):
                     keep.append(j)
             cc, dd = cc[keep], dd[keep]
         s_in_r[i] = float(cc.size)
-    if avg_count < 1e-12:
+    if median_count < 1e-12:
         return np.ones(M)
-    exp_win = np.maximum(1.0 - s_in_r / avg_count, 0.0)
+    exp_win = np.maximum(1.0 - s_in_r / median_count, 0.0)
     return exp_win
 
 
@@ -220,9 +221,14 @@ def test_scoring_matches_brute_force():
     k = 5
     rng = np.random.default_rng(1)
     x = np.linspace(1.0, 500.0, 1200) + 0.01 * rng.normal(0, 1, 1200)
+    # Same calibration fit() computes (n < max_chunk -> one chunk, so its
+    # per-chunk window set is exactly this): radius + median in-radius
+    # count over the calibration rows (the scoring baseline).
+    proto = RAFA(slidingWindow=W, n_neighbors=k, calib_samples=300)
+    Z, _ = proto._make_windows(x)
+    radius, _, median_s_in_r = proto._calibrate_pooled([Z])
     d = RAFA(slidingWindow=W, n_neighbors=k, calib_samples=300, use_knn_distance=False).fit(x)
-    radius = d._calib['radius']
-    expected = _brute_window_scores(x, W, k, radius, d._calib['avg_samples_in_radius'])
+    expected = _brute_window_scores(x, W, k, radius, median_s_in_r)
     # Fold window scores onto the timeline exactly as RAFA.fit does:
     # center-join (score at window center, max-merge duplicates) +
     # linear interpolation between centers.

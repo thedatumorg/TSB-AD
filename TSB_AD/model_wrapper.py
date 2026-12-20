@@ -224,7 +224,7 @@ def run_RAFA_densityonly(data, slidingWindow=100, n_neighbors=100,
                     margin=20, n_jobs=1, contamination=0.1,
                     use_density=True, use_knn_distance=False):
     """RAFA (raw windows, w=100, P15 radius) with DENSITY score only by default:
-    score = ReLU(1 - count_in_radius / avg_count_in_radius).
+    score = ReLU(1 - count_in_radius / median_count_in_radius).
     use_density / use_knn_distance may be overridden via HP_list."""
     from .models.RAFA import RAFA
     clf = RAFA(slidingWindow=slidingWindow, n_neighbors=n_neighbors,
