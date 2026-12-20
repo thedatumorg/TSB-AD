@@ -85,7 +85,7 @@ class RAFA(BaseDetector):
         super().__init__(contamination=contamination)
         # Score toggles: final score = mean of the enabled components.
         #   use_density       -> ReLU(1 - count_in_radius / median_count_in_radius)
-        #   use_knn_distance  -> ReLU(median_dist_in_radius / calib_median_dist - 1)
+        #   use_knn_distance  -> clip01(median_dist_in_radius / calib_median_dist - 1)  # [0, 1]
         # (if both are off we fall back to density so a run never degrades)
         self.use_density = bool(use_density)
         self.use_knn_distance = bool(use_knn_distance)
@@ -465,8 +465,8 @@ class RAFA(BaseDetector):
         else:
             dens_score = np.maximum(1.0 - s_in_r / median_s_in_r, 0.0)
         dens_score = np.where(np.isfinite(dens_score), dens_score, 1.0)
-        # kNN-distance score: relative median-distance inflation, lower-clipped at 0.
-        dist_score = np.maximum(med_dist / calib_med - 1.0, 0.0)
+        # kNN-distance score: relative median-distance inflation, clipped to [0, 1].
+        dist_score = np.clip(med_dist / calib_med - 1.0, 0.0, 1.0)
         dist_score = np.where(np.isfinite(dist_score), dist_score, 1.0)
         # Final score: mean of the enabled components (see __init__).
         parts = [p for p, on in ((dens_score, self.use_density),
