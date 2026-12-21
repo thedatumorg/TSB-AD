@@ -115,7 +115,7 @@
       text-underline-offset: 3px;
       cursor: help;
     }
-    .flag-api {
+    .flag-closed {
       color: #8a4b0f;
       background: #fdf3e7;
       font-weight: 700;
@@ -182,8 +182,8 @@
 </head>
 <body>
   <p class="table-note">Click column headers to sort. Dashes indicate results that are not reported for that benchmark split.
-  <strong>Hybrid</strong> methods combine parts from more than one category (hover for details). <strong>API key</strong> means scoring
-  calls an external service. <strong>Binary</strong> means only compiled code is released.</p>
+  <strong>Hybrid</strong> methods combine parts from more than one category (hover for details). <strong>Open Weights</strong> means the pretrained
+  weights can be downloaded and loaded; n/a marks methods without pretrained weights. <strong>Binary</strong> means only compiled code is released.</p>
 
   <div class="filters" id="filters">
     <label>Category
@@ -203,11 +203,12 @@
         <option value="✗">No</option>
       </select>
     </label>
-    <label>API key
+    <label>Open Weights
       <select data-col="5">
         <option value="">All</option>
-        <option value="✗">Not needed</option>
-        <option value="✓">Needed</option>
+        <option value="✓">Yes</option>
+        <option value="✗">No</option>
+        <option value="n/a">n/a</option>
       </select>
     </label>
     <label>Code
@@ -241,74 +242,74 @@
         <th>TSB-AD-M</th>
         <th>Category</th>
         <th>Pretrained</th>
-        <th>API key</th>
+        <th>Open Weights</th>
         <th>Code</th>
       </tr>
     </thead>
     <tbody>
-      <tr><td data-sort="Time-RCD+MAFT (FT)"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/TimeRCD_MAFT.cpython-311-x86_64-linux-gnu.so" target="_blank" rel="noopener noreferrer">Time-RCD+MAFT (FT)</a></td><td>0.59</td><td>-</td><td>Foundation Model</td><td>✓</td><td>✗</td><td>Binary</td></tr>
-      <tr><td data-sort="TSPulse (FT)"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/TSPulse.py" target="_blank" rel="noopener noreferrer">TSPulse (FT)</a></td><td>0.55</td><td>0.39</td><td>Foundation Model</td><td>✓</td><td>✗</td><td>Open</td></tr>
-      <tr><td data-sort="TSPulse (ZS)"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/TSPulse.py" target="_blank" rel="noopener noreferrer">TSPulse (ZS)</a></td><td>0.48</td><td>0.36</td><td>Foundation Model</td><td>✓</td><td>✗</td><td>Open</td></tr>
-      <tr><td data-sort="xLSTMAD"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/xLSTMAD.py" target="_blank" rel="noopener noreferrer">xLSTMAD</a></td><td>0.40</td><td>0.39</td><td>Neural Network</td><td>✗</td><td>✗</td><td>Open</td></tr>
-      <tr><td data-sort="MMPAD"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/MMPAD.py" target="_blank" rel="noopener noreferrer">MMPAD</a></td><td>0.44</td><td>0.35</td><td>Statistical</td><td>✗</td><td>✗</td><td>Open</td></tr>
-      <tr><td data-sort="Syntropic"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/Syntropic.py" target="_blank" rel="noopener noreferrer">Syntropic</a></td><td>0.67</td><td>-</td><td title="Statistical + Foundation Model (Time-RCD)">Hybrid</td><td>✓</td><td>✗</td><td>Open</td></tr>
-      <tr><td data-sort="CHARM (kNN)"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/benchmark_exp/Run_CHARM.py" target="_blank" rel="noopener noreferrer">CHARM (kNN)</a></td><td>0.68</td><td>0.54</td><td title="Statistical + Foundation Model (CHARM embeddings, served by API)">Hybrid</td><td>✓</td><td>✓</td><td>Open</td></tr>
-      <tr><td data-sort="CHARM (ZS)"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/benchmark_exp/Run_CHARM.py" target="_blank" rel="noopener noreferrer">CHARM (ZS)</a></td><td>0.61</td><td>0.46</td><td title="Statistical + Foundation Model (CHARM embeddings, served by API)">Hybrid</td><td>✓</td><td>✓</td><td>Open</td></tr>
-      <tr><td data-sort="VERITY-AD"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/VERITY_AD.cpython-311-x86_64-linux-gnu.so" target="_blank" rel="noopener noreferrer">VERITY-AD</a></td><td>0.61</td><td>-</td><td title="Closed-source binary; the method is not described">Undisclosed</td><td>✗</td><td>✗</td><td>Binary</td></tr>
-      <tr><td data-sort="AxonAD"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/AxonAD.py" target="_blank" rel="noopener noreferrer">AxonAD</a></td><td>0.43</td><td>0.50</td><td>Neural Network</td><td>✗</td><td>✗</td><td>Open</td></tr>
-      <tr><td data-sort="Time-RCD"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/Time_RCD.py" target="_blank" rel="noopener noreferrer">Time-RCD</a></td><td>0.52</td><td>0.32</td><td>Foundation Model</td><td>✓</td><td>✗</td><td>Open</td></tr>
-      <tr><td data-sort="StreamVAE"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/StreamVAE.py" target="_blank" rel="noopener noreferrer">StreamVAE</a></td><td>0.45</td><td>0.44</td><td>Neural Network</td><td>✗</td><td>✗</td><td>Open</td></tr>
-      <tr><td data-sort="PCA">PCA</td><td>0.42</td><td>0.31</td><td>Statistical</td><td>✗</td><td>✗</td><td>Open</td></tr>
-      <tr><td data-sort="KShapeAD">KShapeAD</td><td>0.40</td><td>-</td><td>Statistical</td><td>✗</td><td>✗</td><td>Open</td></tr>
-      <tr><td data-sort="POLY">POLY</td><td>0.39</td><td>-</td><td>Statistical</td><td>✗</td><td>✗</td><td>Open</td></tr>
-      <tr><td data-sort="Series2Graph">Series2Graph</td><td>0.39</td><td>-</td><td>Statistical</td><td>✗</td><td>✗</td><td>Open</td></tr>
-      <tr><td data-sort="MOMENT (FT)">MOMENT (FT)</td><td>0.39</td><td>-</td><td>Foundation Model</td><td>✓</td><td>✗</td><td>Open</td></tr>
-      <tr><td data-sort="MOMENT (ZS)">MOMENT (ZS)</td><td>0.38</td><td>-</td><td>Foundation Model</td><td>✓</td><td>✗</td><td>Open</td></tr>
-      <tr><td data-sort="KMeansAD">KMeansAD</td><td>0.37</td><td>0.29</td><td>Statistical</td><td>✗</td><td>✗</td><td>Open</td></tr>
-      <tr><td data-sort="USAD">USAD</td><td>0.36</td><td>0.30</td><td>Neural Network</td><td>✗</td><td>✗</td><td>Open</td></tr>
-      <tr><td data-sort="MatrixProfile">MatrixProfile</td><td>0.35</td><td>-</td><td>Statistical</td><td>✗</td><td>✗</td><td>Open</td></tr>
-      <tr><td data-sort="SAND">SAND</td><td>0.34</td><td>-</td><td>Statistical</td><td>✗</td><td>✗</td><td>Open</td></tr>
-      <tr><td data-sort="CNN">CNN</td><td>0.34</td><td>0.31</td><td>Neural Network</td><td>✗</td><td>✗</td><td>Open</td></tr>
-      <tr><td data-sort="LSTMAD">LSTMAD</td><td>0.33</td><td>0.31</td><td>Neural Network</td><td>✗</td><td>✗</td><td>Open</td></tr>
-      <tr><td data-sort="SR">SR</td><td>0.32</td><td>-</td><td>Statistical</td><td>✗</td><td>✗</td><td>Open</td></tr>
-      <tr><td data-sort="TimesFM">TimesFM</td><td>0.30</td><td>-</td><td>Foundation Model</td><td>✓</td><td>✗</td><td>Open</td></tr>
-      <tr><td data-sort="IForest">IForest</td><td>0.30</td><td>0.20</td><td>Statistical</td><td>✗</td><td>✗</td><td>Open</td></tr>
-      <tr><td data-sort="OmniAnomaly">OmniAnomaly</td><td>0.29</td><td>0.31</td><td>Neural Network</td><td>✗</td><td>✗</td><td>Open</td></tr>
-      <tr><td data-sort="Lag-Llama">Lag-Llama</td><td>0.27</td><td>-</td><td>Foundation Model</td><td>✓</td><td>✗</td><td>Open</td></tr>
-      <tr><td data-sort="Chronos">Chronos</td><td>0.27</td><td>-</td><td>Foundation Model</td><td>✓</td><td>✗</td><td>Open</td></tr>
-      <tr><td data-sort="AutoEncoder">AutoEncoder</td><td>0.26</td><td>0.30</td><td>Neural Network</td><td>✗</td><td>✗</td><td>Open</td></tr>
-      <tr><td data-sort="TimesNet">TimesNet</td><td>0.26</td><td>0.19</td><td>Neural Network</td><td>✗</td><td>✗</td><td>Open</td></tr>
-      <tr><td data-sort="TranAD">TranAD</td><td>0.26</td><td>0.18</td><td>Neural Network</td><td>✗</td><td>✗</td><td>Open</td></tr>
-      <tr><td data-sort="FITS">FITS</td><td>0.26</td><td>0.21</td><td>Neural Network</td><td>✗</td><td>✗</td><td>Open</td></tr>
-      <tr><td data-sort="OFA">OFA</td><td>0.24</td><td>0.21</td><td>Foundation Model</td><td>✓</td><td>✗</td><td>Open</td></tr>
-      <tr><td data-sort="RobustPCA">RobustPCA</td><td>-</td><td>0.24</td><td>Statistical</td><td>✗</td><td>✗</td><td>Open</td></tr>
-      <tr><td data-sort="Sub-IForest">Sub-IForest</td><td>0.22</td><td>-</td><td>Statistical</td><td>✗</td><td>✗</td><td>Open</td></tr>
-      <tr><td data-sort="CBLOF">CBLOF</td><td>-</td><td>0.27</td><td>Statistical</td><td>✗</td><td>✗</td><td>Open</td></tr>
-      <tr><td data-sort="MCD">MCD</td><td>0.24</td><td>0.27</td><td>Statistical</td><td>✗</td><td>✗</td><td>Open</td></tr>
-      <tr><td data-sort="OCSVM">OCSVM</td><td>0.23</td><td>0.26</td><td>Statistical</td><td>✗</td><td>✗</td><td>Open</td></tr>
-      <tr><td data-sort="Donut">Donut</td><td>0.20</td><td>0.26</td><td>Neural Network</td><td>✗</td><td>✗</td><td>Open</td></tr>
-      <tr><td data-sort="EIF">EIF</td><td>-</td><td>0.21</td><td>Statistical</td><td>✗</td><td>✗</td><td>Open</td></tr>
-      <tr><td data-sort="COPOD">COPOD</td><td>-</td><td>0.20</td><td>Statistical</td><td>✗</td><td>✗</td><td>Open</td></tr>
-      <tr><td data-sort="HBOS">HBOS</td><td>0.23</td><td>0.19</td><td>Statistical</td><td>✗</td><td>✗</td><td>Open</td></tr>
-      <tr><td data-sort="LOF">LOF</td><td>0.25</td><td>0.14</td><td>Statistical</td><td>✗</td><td>✗</td><td>Open</td></tr>
-      <tr><td data-sort="KNN">KNN</td><td>0.35</td><td>0.18</td><td>Statistical</td><td>✗</td><td>✗</td><td>Open</td></tr>
-      <tr><td data-sort="AnomalyTransformer">AnomalyTransformer</td><td>0.12</td><td>0.12</td><td>Neural Network</td><td>✗</td><td>✗</td><td>Open</td></tr>
-      <tr><td data-sort="TopoVoid-0.2B-Acoustic"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/TopoVoid_02B_Acoustic.cpython-311-x86_64-linux-gnu.so" target="_blank" rel="noopener noreferrer">TopoVoid-0.2B-Acoustic</a> <span class="badge-new">new</span></td><td>0.73</td><td>0.57</td><td>Foundation Model</td><td>✓</td><td>✗</td><td>Binary</td></tr>
-      <tr><td data-sort="DualRefKNN"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/DualRefKNN.py" target="_blank" rel="noopener noreferrer">DualRefKNN</a> <span class="badge-new">new</span></td><td>0.72</td><td>0.57</td><td>Statistical</td><td>✗</td><td>✗</td><td>Open</td></tr>
-      <tr><td data-sort="DR-kNN"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/DRkNN.py" target="_blank" rel="noopener noreferrer">DR-kNN</a> <span class="badge-new">new</span></td><td>0.72</td><td>0.57</td><td>Statistical</td><td>✗</td><td>✗</td><td>Open</td></tr>
-      <tr><td data-sort="MSGeomAD"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/MSGeomAD.py" target="_blank" rel="noopener noreferrer">MSGeomAD</a> <span class="badge-new">new</span></td><td>0.70</td><td>-</td><td>Statistical</td><td>✗</td><td>✗</td><td>Open</td></tr>
-      <tr><td data-sort="Syntropic-MP"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/Syntropic_MP.py" target="_blank" rel="noopener noreferrer">Syntropic-MP</a> <span class="badge-new">new</span></td><td>0.69</td><td>-</td><td title="Statistical + Foundation Model (Time-RCD, via Syntropic)">Hybrid</td><td>✓</td><td>✗</td><td>Open</td></tr>
-      <tr><td data-sort="TiFAD"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/TiFAD.py" target="_blank" rel="noopener noreferrer">TiFAD</a> <span class="badge-new">new</span></td><td>0.68</td><td>0.50</td><td title="Statistical + Foundation Model (TiFAD)">Hybrid</td><td>✓</td><td>✗</td><td>Open</td></tr>
-      <tr><td data-sort="NeuroPrism"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/NeuroPrism.py" target="_blank" rel="noopener noreferrer">NeuroPrism</a> <span class="badge-new">new</span></td><td>0.67</td><td>0.58</td><td title="Statistical + Neural Network (per-series ChannelMAE)">Hybrid</td><td>✗</td><td>✗</td><td>Open</td></tr>
-      <tr><td data-sort="PrismAD"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/PrismAD.py" target="_blank" rel="noopener noreferrer">PrismAD</a> <span class="badge-new">new</span></td><td>0.66</td><td>0.56</td><td>Statistical</td><td>✗</td><td>✗</td><td>Open</td></tr>
-      <tr><td data-sort="KNN-MeanRef"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/KNN_MeanRef.py" target="_blank" rel="noopener noreferrer">KNN-MeanRef</a> <span class="badge-new">new</span></td><td>0.64</td><td>-</td><td>Statistical</td><td>✗</td><td>✗</td><td>Open</td></tr>
-      <tr><td data-sort="Anlu"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/Anlu.py" target="_blank" rel="noopener noreferrer">Anlu</a> <span class="badge-new">new</span></td><td>0.60</td><td>-</td><td>Foundation Model</td><td>✓</td><td>✗</td><td>Open</td></tr>
-      <tr><td data-sort="TiFAD (ZS)"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/TiFAD.py" target="_blank" rel="noopener noreferrer">TiFAD (ZS)</a> <span class="badge-new">new</span></td><td>0.58</td><td>0.41</td><td>Foundation Model</td><td>✓</td><td>✗</td><td>Open</td></tr>
-      <tr><td data-sort="VETime"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/VETime.py" target="_blank" rel="noopener noreferrer">VETime</a> <span class="badge-new">new</span></td><td>0.57</td><td>0.39</td><td>Foundation Model</td><td>✓</td><td>✗</td><td>Open</td></tr>
-      <tr><td data-sort="SRSA"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/SRSA.py" target="_blank" rel="noopener noreferrer">SRSA</a> <span class="badge-new">new</span></td><td>-</td><td>0.47</td><td>Foundation Model</td><td>✓</td><td>✗</td><td>Open</td></tr>
-      <tr><td data-sort="GravBits"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/GravBits.py" target="_blank" rel="noopener noreferrer">GravBits</a> <span class="badge-new">new</span></td><td>-</td><td>0.34</td><td>Statistical</td><td>✗</td><td>✗</td><td>Open</td></tr>
-      <tr><td data-sort="HYDRA"><a href="https://github.com/thedatumorg/HYDRA/blob/main/HYDRA/models/HYDRA_approx.py" target="_blank" rel="noopener noreferrer">HYDRA</a> <span class="badge-new">new</span></td><td>0.65</td><td>0.45</td><td>Statistical</td><td>✗</td><td>✗</td><td>Open</td></tr>
-      <tr><td data-sort="HYDRA (Exact)"><a href="https://github.com/thedatumorg/HYDRA/blob/main/HYDRA/models/HYDRA_exact.py" target="_blank" rel="noopener noreferrer">HYDRA (Exact)</a> <span class="badge-new">new</span></td><td>0.65</td><td>0.43</td><td>Statistical</td><td>✗</td><td>✗</td><td>Open</td></tr>
+      <tr><td data-sort="Time-RCD+MAFT (FT)"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/TimeRCD_MAFT.cpython-311-x86_64-linux-gnu.so" target="_blank" rel="noopener noreferrer">Time-RCD+MAFT (FT)</a></td><td>0.59</td><td>-</td><td>Foundation Model</td><td>✓</td><td>✓</td><td>Binary</td></tr>
+      <tr><td data-sort="TSPulse (FT)"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/TSPulse.py" target="_blank" rel="noopener noreferrer">TSPulse (FT)</a></td><td>0.55</td><td>0.39</td><td>Foundation Model</td><td>✓</td><td>✓</td><td>Open</td></tr>
+      <tr><td data-sort="TSPulse (ZS)"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/TSPulse.py" target="_blank" rel="noopener noreferrer">TSPulse (ZS)</a></td><td>0.48</td><td>0.36</td><td>Foundation Model</td><td>✓</td><td>✓</td><td>Open</td></tr>
+      <tr><td data-sort="xLSTMAD"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/xLSTMAD.py" target="_blank" rel="noopener noreferrer">xLSTMAD</a></td><td>0.40</td><td>0.39</td><td>Neural Network</td><td>✗</td><td>n/a</td><td>Open</td></tr>
+      <tr><td data-sort="MMPAD"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/MMPAD.py" target="_blank" rel="noopener noreferrer">MMPAD</a></td><td>0.44</td><td>0.35</td><td>Statistical</td><td>✗</td><td>n/a</td><td>Open</td></tr>
+      <tr><td data-sort="Syntropic"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/Syntropic.py" target="_blank" rel="noopener noreferrer">Syntropic</a></td><td>0.67</td><td>-</td><td title="Statistical + Foundation Model (Time-RCD)">Hybrid</td><td>✓</td><td>✓</td><td>Open</td></tr>
+      <tr><td data-sort="CHARM (kNN)"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/benchmark_exp/Run_CHARM.py" target="_blank" rel="noopener noreferrer">CHARM (kNN)</a></td><td>0.68</td><td>0.54</td><td title="Statistical + Foundation Model (CHARM embeddings, served by API)">Hybrid</td><td>✓</td><td title="Embeddings are served by an API; weights are not released">✗</td><td>Open</td></tr>
+      <tr><td data-sort="CHARM (ZS)"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/benchmark_exp/Run_CHARM.py" target="_blank" rel="noopener noreferrer">CHARM (ZS)</a></td><td>0.61</td><td>0.46</td><td title="Statistical + Foundation Model (CHARM embeddings, served by API)">Hybrid</td><td>✓</td><td title="Embeddings are served by an API; weights are not released">✗</td><td>Open</td></tr>
+      <tr><td data-sort="VERITY-AD"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/VERITY_AD.cpython-311-x86_64-linux-gnu.so" target="_blank" rel="noopener noreferrer">VERITY-AD</a></td><td>0.61</td><td>-</td><td title="Closed-source binary; the method is not described">Undisclosed</td><td>✗</td><td>n/a</td><td>Binary</td></tr>
+      <tr><td data-sort="AxonAD"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/AxonAD.py" target="_blank" rel="noopener noreferrer">AxonAD</a></td><td>0.43</td><td>0.50</td><td>Neural Network</td><td>✗</td><td>n/a</td><td>Open</td></tr>
+      <tr><td data-sort="Time-RCD"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/Time_RCD.py" target="_blank" rel="noopener noreferrer">Time-RCD</a></td><td>0.52</td><td>0.32</td><td>Foundation Model</td><td>✓</td><td>✓</td><td>Open</td></tr>
+      <tr><td data-sort="StreamVAE"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/StreamVAE.py" target="_blank" rel="noopener noreferrer">StreamVAE</a></td><td>0.45</td><td>0.44</td><td>Neural Network</td><td>✗</td><td>n/a</td><td>Open</td></tr>
+      <tr><td data-sort="PCA">PCA</td><td>0.42</td><td>0.31</td><td>Statistical</td><td>✗</td><td>n/a</td><td>Open</td></tr>
+      <tr><td data-sort="KShapeAD">KShapeAD</td><td>0.40</td><td>-</td><td>Statistical</td><td>✗</td><td>n/a</td><td>Open</td></tr>
+      <tr><td data-sort="POLY">POLY</td><td>0.39</td><td>-</td><td>Statistical</td><td>✗</td><td>n/a</td><td>Open</td></tr>
+      <tr><td data-sort="Series2Graph">Series2Graph</td><td>0.39</td><td>-</td><td>Statistical</td><td>✗</td><td>n/a</td><td>Open</td></tr>
+      <tr><td data-sort="MOMENT (FT)">MOMENT (FT)</td><td>0.39</td><td>-</td><td>Foundation Model</td><td>✓</td><td>✓</td><td>Open</td></tr>
+      <tr><td data-sort="MOMENT (ZS)">MOMENT (ZS)</td><td>0.38</td><td>-</td><td>Foundation Model</td><td>✓</td><td>✓</td><td>Open</td></tr>
+      <tr><td data-sort="KMeansAD">KMeansAD</td><td>0.37</td><td>0.29</td><td>Statistical</td><td>✗</td><td>n/a</td><td>Open</td></tr>
+      <tr><td data-sort="USAD">USAD</td><td>0.36</td><td>0.30</td><td>Neural Network</td><td>✗</td><td>n/a</td><td>Open</td></tr>
+      <tr><td data-sort="MatrixProfile">MatrixProfile</td><td>0.35</td><td>-</td><td>Statistical</td><td>✗</td><td>n/a</td><td>Open</td></tr>
+      <tr><td data-sort="SAND">SAND</td><td>0.34</td><td>-</td><td>Statistical</td><td>✗</td><td>n/a</td><td>Open</td></tr>
+      <tr><td data-sort="CNN">CNN</td><td>0.34</td><td>0.31</td><td>Neural Network</td><td>✗</td><td>n/a</td><td>Open</td></tr>
+      <tr><td data-sort="LSTMAD">LSTMAD</td><td>0.33</td><td>0.31</td><td>Neural Network</td><td>✗</td><td>n/a</td><td>Open</td></tr>
+      <tr><td data-sort="SR">SR</td><td>0.32</td><td>-</td><td>Statistical</td><td>✗</td><td>n/a</td><td>Open</td></tr>
+      <tr><td data-sort="TimesFM">TimesFM</td><td>0.30</td><td>-</td><td>Foundation Model</td><td>✓</td><td>✓</td><td>Open</td></tr>
+      <tr><td data-sort="IForest">IForest</td><td>0.30</td><td>0.20</td><td>Statistical</td><td>✗</td><td>n/a</td><td>Open</td></tr>
+      <tr><td data-sort="OmniAnomaly">OmniAnomaly</td><td>0.29</td><td>0.31</td><td>Neural Network</td><td>✗</td><td>n/a</td><td>Open</td></tr>
+      <tr><td data-sort="Lag-Llama">Lag-Llama</td><td>0.27</td><td>-</td><td>Foundation Model</td><td>✓</td><td>✓</td><td>Open</td></tr>
+      <tr><td data-sort="Chronos">Chronos</td><td>0.27</td><td>-</td><td>Foundation Model</td><td>✓</td><td>✓</td><td>Open</td></tr>
+      <tr><td data-sort="AutoEncoder">AutoEncoder</td><td>0.26</td><td>0.30</td><td>Neural Network</td><td>✗</td><td>n/a</td><td>Open</td></tr>
+      <tr><td data-sort="TimesNet">TimesNet</td><td>0.26</td><td>0.19</td><td>Neural Network</td><td>✗</td><td>n/a</td><td>Open</td></tr>
+      <tr><td data-sort="TranAD">TranAD</td><td>0.26</td><td>0.18</td><td>Neural Network</td><td>✗</td><td>n/a</td><td>Open</td></tr>
+      <tr><td data-sort="FITS">FITS</td><td>0.26</td><td>0.21</td><td>Neural Network</td><td>✗</td><td>n/a</td><td>Open</td></tr>
+      <tr><td data-sort="OFA">OFA</td><td>0.24</td><td>0.21</td><td>Foundation Model</td><td>✓</td><td>✓</td><td>Open</td></tr>
+      <tr><td data-sort="RobustPCA">RobustPCA</td><td>-</td><td>0.24</td><td>Statistical</td><td>✗</td><td>n/a</td><td>Open</td></tr>
+      <tr><td data-sort="Sub-IForest">Sub-IForest</td><td>0.22</td><td>-</td><td>Statistical</td><td>✗</td><td>n/a</td><td>Open</td></tr>
+      <tr><td data-sort="CBLOF">CBLOF</td><td>-</td><td>0.27</td><td>Statistical</td><td>✗</td><td>n/a</td><td>Open</td></tr>
+      <tr><td data-sort="MCD">MCD</td><td>0.24</td><td>0.27</td><td>Statistical</td><td>✗</td><td>n/a</td><td>Open</td></tr>
+      <tr><td data-sort="OCSVM">OCSVM</td><td>0.23</td><td>0.26</td><td>Statistical</td><td>✗</td><td>n/a</td><td>Open</td></tr>
+      <tr><td data-sort="Donut">Donut</td><td>0.20</td><td>0.26</td><td>Neural Network</td><td>✗</td><td>n/a</td><td>Open</td></tr>
+      <tr><td data-sort="EIF">EIF</td><td>-</td><td>0.21</td><td>Statistical</td><td>✗</td><td>n/a</td><td>Open</td></tr>
+      <tr><td data-sort="COPOD">COPOD</td><td>-</td><td>0.20</td><td>Statistical</td><td>✗</td><td>n/a</td><td>Open</td></tr>
+      <tr><td data-sort="HBOS">HBOS</td><td>0.23</td><td>0.19</td><td>Statistical</td><td>✗</td><td>n/a</td><td>Open</td></tr>
+      <tr><td data-sort="LOF">LOF</td><td>0.25</td><td>0.14</td><td>Statistical</td><td>✗</td><td>n/a</td><td>Open</td></tr>
+      <tr><td data-sort="KNN">KNN</td><td>0.35</td><td>0.18</td><td>Statistical</td><td>✗</td><td>n/a</td><td>Open</td></tr>
+      <tr><td data-sort="AnomalyTransformer">AnomalyTransformer</td><td>0.12</td><td>0.12</td><td>Neural Network</td><td>✗</td><td>n/a</td><td>Open</td></tr>
+      <tr><td data-sort="TopoVoid-0.2B-Acoustic"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/TopoVoid_02B_Acoustic.cpython-311-x86_64-linux-gnu.so" target="_blank" rel="noopener noreferrer">TopoVoid-0.2B-Acoustic</a> <span class="badge-new">new</span></td><td>0.73</td><td>0.57</td><td>Foundation Model</td><td>✓</td><td title="Weights are released only in encrypted form">✗</td><td>Binary</td></tr>
+      <tr><td data-sort="DualRefKNN"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/DualRefKNN.py" target="_blank" rel="noopener noreferrer">DualRefKNN</a> <span class="badge-new">new</span></td><td>0.72</td><td>0.57</td><td>Statistical</td><td>✗</td><td>n/a</td><td>Open</td></tr>
+      <tr><td data-sort="DR-kNN"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/DRkNN.py" target="_blank" rel="noopener noreferrer">DR-kNN</a> <span class="badge-new">new</span></td><td>0.72</td><td>0.57</td><td>Statistical</td><td>✗</td><td>n/a</td><td>Open</td></tr>
+      <tr><td data-sort="MSGeomAD"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/MSGeomAD.py" target="_blank" rel="noopener noreferrer">MSGeomAD</a> <span class="badge-new">new</span></td><td>0.70</td><td>-</td><td>Statistical</td><td>✗</td><td>n/a</td><td>Open</td></tr>
+      <tr><td data-sort="Syntropic-MP"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/Syntropic_MP.py" target="_blank" rel="noopener noreferrer">Syntropic-MP</a> <span class="badge-new">new</span></td><td>0.69</td><td>-</td><td title="Statistical + Foundation Model (Time-RCD, via Syntropic)">Hybrid</td><td>✓</td><td>✓</td><td>Open</td></tr>
+      <tr><td data-sort="TiFAD"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/TiFAD.py" target="_blank" rel="noopener noreferrer">TiFAD</a> <span class="badge-new">new</span></td><td>0.68</td><td>0.50</td><td title="Statistical + Foundation Model (TiFAD)">Hybrid</td><td>✓</td><td>✓</td><td>Open</td></tr>
+      <tr><td data-sort="NeuroPrism"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/NeuroPrism.py" target="_blank" rel="noopener noreferrer">NeuroPrism</a> <span class="badge-new">new</span></td><td>0.67</td><td>0.58</td><td title="Statistical + Neural Network (per-series ChannelMAE)">Hybrid</td><td>✗</td><td>n/a</td><td>Open</td></tr>
+      <tr><td data-sort="PrismAD"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/PrismAD.py" target="_blank" rel="noopener noreferrer">PrismAD</a> <span class="badge-new">new</span></td><td>0.66</td><td>0.56</td><td>Statistical</td><td>✗</td><td>n/a</td><td>Open</td></tr>
+      <tr><td data-sort="KNN-MeanRef"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/KNN_MeanRef.py" target="_blank" rel="noopener noreferrer">KNN-MeanRef</a> <span class="badge-new">new</span></td><td>0.64</td><td>-</td><td>Statistical</td><td>✗</td><td>n/a</td><td>Open</td></tr>
+      <tr><td data-sort="Anlu"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/Anlu.py" target="_blank" rel="noopener noreferrer">Anlu</a> <span class="badge-new">new</span></td><td>0.60</td><td>-</td><td>Foundation Model</td><td>✓</td><td>✓</td><td>Open</td></tr>
+      <tr><td data-sort="TiFAD (ZS)"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/TiFAD.py" target="_blank" rel="noopener noreferrer">TiFAD (ZS)</a> <span class="badge-new">new</span></td><td>0.58</td><td>0.41</td><td>Foundation Model</td><td>✓</td><td>✓</td><td>Open</td></tr>
+      <tr><td data-sort="VETime"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/VETime.py" target="_blank" rel="noopener noreferrer">VETime</a> <span class="badge-new">new</span></td><td>0.57</td><td>0.39</td><td>Foundation Model</td><td>✓</td><td>✓</td><td>Open</td></tr>
+      <tr><td data-sort="SRSA"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/SRSA.py" target="_blank" rel="noopener noreferrer">SRSA</a> <span class="badge-new">new</span></td><td>-</td><td>0.47</td><td>Foundation Model</td><td>✓</td><td>✓</td><td>Open</td></tr>
+      <tr><td data-sort="GravBits"><a href="https://github.com/thedatumorg/TSB-AD/blob/main/TSB_AD/models/GravBits.py" target="_blank" rel="noopener noreferrer">GravBits</a> <span class="badge-new">new</span></td><td>-</td><td>0.34</td><td>Statistical</td><td>✗</td><td>n/a</td><td>Open</td></tr>
+      <tr><td data-sort="HYDRA"><a href="https://github.com/thedatumorg/HYDRA/blob/main/HYDRA/models/HYDRA_approx.py" target="_blank" rel="noopener noreferrer">HYDRA</a> <span class="badge-new">new</span></td><td>0.65</td><td>0.45</td><td>Statistical</td><td>✗</td><td>n/a</td><td>Open</td></tr>
+      <tr><td data-sort="HYDRA (Exact)"><a href="https://github.com/thedatumorg/HYDRA/blob/main/HYDRA/models/HYDRA_exact.py" target="_blank" rel="noopener noreferrer">HYDRA (Exact)</a> <span class="badge-new">new</span></td><td>0.65</td><td>0.43</td><td>Statistical</td><td>✗</td><td>n/a</td><td>Open</td></tr>
     </tbody>
   </table>
   </div>
@@ -348,8 +349,10 @@
           });
           cells[4].classList.remove('pretrained-yes', 'pretrained-no');
           cells[4].classList.add(cells[4].textContent.trim() === '✓' ? 'pretrained-yes' : 'pretrained-no');
-          cells[5].classList.toggle('flag-api', cells[5].textContent.trim() === '✓');
-          cells[5].classList.toggle('pretrained-no', cells[5].textContent.trim() !== '✓');
+          const weights = cells[5].textContent.trim();
+          cells[5].classList.toggle('pretrained-yes', weights === '✓');
+          cells[5].classList.toggle('flag-closed', weights === '✗');
+          cells[5].classList.toggle('pretrained-no', weights === 'n/a');
           cells[6].classList.toggle('code-binary', cells[6].textContent.trim() === 'Binary');
         });
       }
