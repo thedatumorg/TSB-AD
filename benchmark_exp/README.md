@@ -7,6 +7,7 @@
 
 * `benchmark_eval_results/`: Evaluation results of anomaly detectors across the time series in TSB-AD
     * All time series are normalized by z-score by default
+    * See [`benchmark_eval_results/README.md`](benchmark_eval_results/README.md) for metric details and version provenance of the baseline `multi_mergedTable_VUS-PR.csv` results
 
 ---
 
