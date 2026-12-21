@@ -1,6 +1,7 @@
 
 Multi_algo_HP_dict = {
     'MR-TRACE': {'device': ['auto']},
+    'SRSA': {'window_size': [2048], 'step_size': [512]},
     'IForest': {
         'n_estimators': [25, 50, 100, 150, 200],
         'max_features': [0.2, 0.4, 0.6, 0.8, 1.0]
@@ -104,6 +105,10 @@ Multi_algo_HP_dict = {
         'n_dim': [1, 0.1, 0.3, 0.5, 0.7],
         'n_neighbor': [1, 5, 10, 15],
     },
+    'GravBits': {
+        'k_max': [8, 12, 16, 32, 64, 256, 512],
+        'smooth': [10, 50, 100],
+    },
     'PaAno_PAI': {
         'patch_size': [32, 64, 128],
     },
@@ -112,6 +117,8 @@ Multi_algo_HP_dict = {
 
 Optimal_Multi_algo_HP_dict = {
     'MR-TRACE': {'device': 'auto'},
+    'DRkNN': {},
+    'SRSA': {'window_size': 2048, 'step_size': 512},
     'IForest': {'n_estimators': 25, 'max_features': 0.8},
     'LOF': {'n_neighbors': 50, 'metric': 'euclidean'},    
     'PCA': {'n_components': 0.25},        
@@ -140,15 +147,23 @@ Optimal_Multi_algo_HP_dict = {
     'Time_RCD': {'win_size': 15000, 'batch_size': 64},
     'xLSTMAD': {'window_size': 50, 'lr': 0.001, 'embedding_dim': 40},
     'MMPAD': {'n_dim': 0.7, 'n_neighbor': 15},
+    'GravBits': {'k_max': 8, 'softening': 0.05, 'screen': 0.25, 'batch': 64, 'smooth': 100, 'clip': 4.0},
     'CHARM': {"window_size": 128, "k": 3, "pointwise_agg": "mean", "stride": 1, "train_stride": 1, "min_window": 64},
     'StreamVAE': {'win_size': 100, 'latent_dim': 64, 'batch_size': 128, 'epochs': 50, 'patience': 10, 'lr': 1e-3, 'validation_size': 0.2, 'target_kl': 100.0, 'event_l1_weight': 1e-3},
     'PaAno_PAI': {'score_recipe': 'a28', 'train_zscore': False, 'patch_size': 64, 'stride': 1, 'num_iters': 200, 'batch_size': 512, 'embed_batch_size': 512, 'distance_batch_size': 512, 'lr': 1e-4, 'seed': 2021, 'calib_seed': 42, 'calib_frac': 0.20, 'bank_seed': 42, 'pretext_step': 64, 'num_rand_patches': 5, 'temperature': 1.0, 'alpha': 10.0, 'ema_weight': 0.5, 'triplet_margin': 0.5, 'positive_radius': 2, 'embed_dim': 64, 'projection_dim': 256, 'use_revin': True, 'use_teacher': True, 'bank_k': 1024, 'top_k': 3, 'mag_weight_unit_eu': 0.667, 't2_weight_unit_eu': 0.2, 't2_window': 32, 'device': 'auto'},
     'SHADE': {'base_url': 'https://shade.avara-ai.com', 'split': 'eval', 'prefix_precision_guard': True, 'prefix_precision_guard_min_length': 50000, 'prefix_precision_guard_anchors': 1},
-    'AxonAD': {'win_size': 100, 'd_model': 128, 'num_heads': 8, 'lr': 0.0005, 'kl_tail_k': 10, 'forecast_steps': 1}
+    'DualRefKNN': {'k': 3, 'max_ref': 10000, 'shape_len': 32, 'device': None},
+    'AxonAD': {'win_size': 100, 'd_model': 128, 'num_heads': 8, 'lr': 0.0005, 'kl_tail_k': 10, 'forecast_steps': 1},
+    'TiFAD': {'max_len': 10192},
+    'TiFAD_ZS': {'max_len': 10192},
+    'TopoVoid_02B_Acoustic': {},
+    'PrismAD': {},
+    'NeuroPrism': {'seed': 2024},
 }
 
 
 Uni_algo_HP_dict = {
+    'SRSA': {'window_size': [2048], 'step_size': [512]},
     'Sub_IForest': {
         'periodicity': [1, 2, 3],
         'n_estimators': [25, 50, 100, 150, 200]
@@ -289,9 +304,12 @@ Uni_algo_HP_dict = {
     'PaAno_PAI': {
         'patch_size': [32, 64, 128],
     },
+    'MSGeomAD': {},
 }
 
 Optimal_Uni_algo_HP_dict = {
+    "Anlu": {"window_size": 10000, "stride": 1500, "batch_size": 8, "reference_length": 10000},
+    'SRSA': {'window_size': 2048, 'step_size': 512},
     'Sub_IForest': {'periodicity': 1, 'n_estimators': 150},
     'IForest': {'n_estimators': 200},
     'Sub_LOF': {'periodicity': 2, 'n_neighbors': 30},
@@ -338,7 +356,10 @@ Optimal_Uni_algo_HP_dict = {
                    'lr': 1e-4},
     'xLSTMAD': {'window_size': 50, 'lr': 0.001, 'embedding_dim': 40},
     'MMPAD': {'n_neighbor': 5},
+    'DRkNN': {},
+    'KNN_MeanRef': {'k_dist': 5, 'k_ref': 10, 'periodicity': 1, 'min_window': 8, 'max_windows': 20000},
     'Syntropic': {'weights': [2.0, 1.0, 0.5], 'k': 3, 'max_train_windows': 20000, 'time_rcd_win_size': 15000, 'time_rcd_batch_size': 64, 'device': 'cpu'},
+    'Syntropic_MP': {'weights': [2.0, 1.0, 0.5, 1.0], 'k': 3, 'max_train_windows': 20000, 'time_rcd_win_size': 15000, 'time_rcd_batch_size': 64, 'device': 'cpu'},
     'CHARM': {"window_size": 128, "k": 3, "pointwise_agg": "mean", "stride": 1, "train_stride": 1, "min_window": 64},
     'StreamVAE': {'win_size': 100, 'latent_dim': 64, 'batch_size': 128, 'epochs': 50, 'patience': 10, 'lr': 1e-3, 'validation_size': 0.2, 'target_kl': 100.0, 'event_l1_weight': 1e-3},
     'HSF': {},
@@ -348,4 +369,24 @@ Optimal_Uni_algo_HP_dict = {
     'SHADE': {'base_url': 'https://shade.avara-ai.com', 'split': 'eval', 'prefix_precision_guard': True, 'prefix_precision_guard_min_length': 50000, 'prefix_precision_guard_anchors': 1},
     'AxonAD': {'win_size': 100, 'd_model': 128, 'num_heads': 8, 'lr': 0.0005, 'kl_tail_k': 10, 'forecast_steps': 1},
     'VERITY_AD': {},
+    'DualRefKNN': {'k': 3, 'max_ref': 10000, 'shape_len': 32, 'device': None},
+    'TiFAD': {'max_len': 10192},
+    'TiFAD_ZS': {'max_len': 10192},
+    'TopoVoid_02B_Acoustic': {},
+    'PrismAD': {},
+    'NeuroPrism': {'seed': 2024},
+    'MSGeomAD': {'weights': (2.0, 1.4, 0.6, 1.0, 0.5), 'clip_bounds': (-5.0, 20.0), 'top2_mix': 0.25},
+}
+
+Uni_algo_HP_dict['VETime'] = {
+    'variant': ['U'], 'win_size': [15008],
+}
+Optimal_Uni_algo_HP_dict['VETime'] = {
+    'variant': 'U', 'win_size': 15008,
+}
+Multi_algo_HP_dict['VETime'] = {
+    'variant': ['M'], 'win_size': [5000], 'max_tokens': [2048],
+}
+Optimal_Multi_algo_HP_dict['VETime'] = {
+    'variant': 'M', 'win_size': 5000, 'max_tokens': 2048,
 }

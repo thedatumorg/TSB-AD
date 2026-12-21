@@ -3,6 +3,14 @@ import torch.utils.data
 import numpy as np
 epsilon = 1e-8
 
+
+def _stack(tensors, empty_shape):
+    """torch.stack, except that an empty list (input shorter than one window, e.g. an empty validation split)
+    gives an empty tensor of shape empty_shape, as the loop-based datasets did before they were vectorised."""
+    if len(tensors) == 0:
+        return torch.empty(empty_shape, dtype=torch.float32)
+    return torch.stack(tensors)
+
 class ReconstructDataset(torch.utils.data.Dataset):
     def __init__(self, data, window_size, stride=1, normalize=True):
         super().__init__()
@@ -24,10 +32,12 @@ class ReconstructDataset(torch.utils.data.Dataset):
 
         if self.univariate:
             data = data.squeeze()
-            X = torch.stack([data[i * self.stride : i * self.stride + self.window_size] for i in range(self.sample_num)])
+            X = _stack([data[i * self.stride : i * self.stride + self.window_size] for i in range(self.sample_num)],
+                       (0, self.window_size))
             X = X.unsqueeze(-1)
         else:
-            X = torch.stack([data[i * self.stride : i * self.stride + self.window_size, :] for i in range(self.sample_num)])
+            X = _stack([data[i * self.stride : i * self.stride + self.window_size, :] for i in range(self.sample_num)],
+                       (0, self.window_size, data.shape[1]))
 
         return X, X
 
@@ -63,8 +73,9 @@ class ForecastDataset(torch.utils.data.Dataset):
 
         indices = np.arange(0, self.sample_num * self.stride, self.stride)
 
-        X = torch.stack([data[i : i + self.window_size] for i in indices])
-        Y = torch.stack([data[i + self.window_size : i + self.window_size + self.pred_len] for i in indices])
+        X = _stack([data[i : i + self.window_size] for i in indices], (0, self.window_size, data.shape[1]))
+        Y = _stack([data[i + self.window_size : i + self.window_size + self.pred_len] for i in indices],
+                   (0, self.pred_len, data.shape[1]))
 
         return X, Y  # Inputs & targets
 
@@ -169,9 +180,9 @@ class ReconstructDataset_Moment(torch.utils.data.Dataset):
         indices = np.arange(0, self.sample_num * self.stride, self.stride)
 
         if self.univariate:
-            X = torch.stack([data[i : i + self.window_size] for i in indices])
+            X = _stack([data[i : i + self.window_size] for i in indices], (0, self.window_size, 1))
         else:
-            X = torch.stack([data[i : i + self.window_size, :] for i in indices])
+            X = _stack([data[i : i + self.window_size, :] for i in indices], (0, self.window_size, data.shape[1]))
 
         return X
 

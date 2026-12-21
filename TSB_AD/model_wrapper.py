@@ -6,9 +6,11 @@ from sklearn.preprocessing import MinMaxScaler
 from .utils.slidingWindows import find_length_rank
 
 Unsupervise_AD_Pool = ['FFT', 'SR', 'NORMA', 'Series2Graph', 'Sub_IForest', 'IForest', 'LOF', 'Sub_LOF', 'POLY', 'MatrixProfile', 'Sub_PCA', 'PCA', 'HBOS',
-                        'Sub_HBOS', 'KNN', 'Sub_KNN','KMeansAD', 'KMeansAD_U', 'KShapeAD', 'COPOD', 'CBLOF', 'COF', 'EIF', 'RobustPCA', 'MMPAD', 'Lag_Llama', 'TimesFM', 'Chronos', 'MOMENT_ZS', 'TSPulse_ZS', 'Time_RCD', 'HSF_U', 'HSF_Causal', 'MR-TRACE']
+                        'Sub_HBOS', 'KNN', 'Sub_KNN','KMeansAD', 'KMeansAD_U', 'KShapeAD', 'COPOD', 'CBLOF', 'COF', 'EIF', 'RobustPCA', 'MMPAD', 'Lag_Llama', 'TimesFM', 'Chronos', 'MOMENT_ZS', 'TSPulse_ZS', 'Time_RCD', 'HSF_U', 'HSF_Causal', 'SRSA', 'TiFAD_ZS', 'KNN_MeanRef', 'MR-TRACE']
 Semisupervise_AD_Pool = ['Left_STAMPi', 'SAND', 'MCD', 'Sub_MCD', 'OCSVM', 'Sub_OCSVM', 'AutoEncoder', 'CNN', 'LSTMAD', 'TranAD', 'USAD', 'OmniAnomaly', 'PatchTST',
-                        'AnomalyTransformer', 'TimesNet', 'FITS', 'Donut', 'OFA', 'MOMENT_FT', 'M2N2', 'TSPulse_FT', 'xLSTMAD', 'CHARM', 'StreamVAE', 'HSF', 'PaAno_PAI', 'SHADE', 'TimeRCD_MAFT', 'AxonAD', 'VERITY_AD', 'Syntropic']
+                        'AnomalyTransformer', 'TimesNet', 'FITS', 'Donut', 'OFA', 'MOMENT_FT', 'M2N2', 'TSPulse_FT', 'xLSTMAD', 'CHARM', 'StreamVAE', 'HSF', 'PaAno_PAI', 'SHADE', 'TimeRCD_MAFT', 'AxonAD', 'VERITY_AD', 'Syntropic', 'Anlu', 'DualRefKNN', 'GravBits', 'DRkNN', 'TiFAD', 'TopoVoid_02B_Acoustic', 'PrismAD', 'NeuroPrism', 'Syntropic_MP', 'MSGeomAD']
+
+Unsupervise_AD_Pool.append('VETime')
 
 def run_Unsupervise_AD(model_name, data, **kwargs):
     try:
@@ -214,6 +216,13 @@ def run_Sub_KNN(data, n_neighbors=10, method='largest', periodicity=1, n_jobs=1)
 def run_KNN(data, slidingWindow=1, n_neighbors=10, method='largest', n_jobs=1):
     from .models.KNN import KNN
     clf = KNN(slidingWindow=slidingWindow, n_neighbors=n_neighbors, method=method, n_jobs=n_jobs)
+    clf.fit(data)
+    score = clf.decision_scores_
+    return score.ravel()
+
+def run_KNN_MeanRef(data, k_dist=5, k_ref=10, periodicity=1, min_window=8, max_windows=20000):
+    from .models.KNN_MeanRef import KNN_MeanRef
+    clf = KNN_MeanRef(k_dist=k_dist, k_ref=k_ref, periodicity=periodicity, min_window=min_window, max_windows=max_windows)
     clf.fit(data)
     score = clf.decision_scores_
     return score.ravel()
@@ -513,6 +522,16 @@ def run_MMPAD(data, periodicity=1, n_dim=None, n_neighbor=1,
     score = clf.decision_scores_
     return score.ravel()
 
+def run_GravBits(data_train, data_test, k_max=64, softening=0.05, screen=0.25, batch=64,
+                 smooth=100, clip=4.0):
+    from .models.GravBits import GravBits
+    clf = GravBits(k_max=k_max, softening=softening, screen=screen, batch=batch,
+                   smooth=smooth, clip=clip)
+    clf.fit(data_train)
+    score = clf.decision_function(data_test)
+    score = MinMaxScaler(feature_range=(0,1)).fit_transform(score.reshape(-1,1)).ravel()
+    return score.ravel()
+
 def run_StreamVAE(data_train, data_test, win_size=100, latent_dim=64, batch_size=128, epochs=50,
                   patience=10, lr=1e-3, validation_size=0.2, target_kl=100.0, event_l1_weight=1e-3):
     from .models.StreamVAE import StreamVAE
@@ -621,9 +640,31 @@ def run_TimeRCD_MAFT_FT(
 def run_TimeRCD_MAFT(*args, **kwargs):
     return run_TimeRCD_MAFT_FT(*args, **kwargs)
 
+def run_DRkNN(data_train, data_test, **kwargs):
+    from .models.DRkNN import run_DRkNN_Semisupervised
+    return run_DRkNN_Semisupervised(data_train, data_test, **kwargs)
+
 def run_Syntropic(data_train, data_test, **kwargs):
     from .models.Syntropic import run_Syntropic_Semisupervised
     return run_Syntropic_Semisupervised(data_train, data_test, **kwargs).ravel()
+
+def run_DualRefKNN(data_train, data_test, **kwargs):
+    from .models.DualRefKNN import run_DualRefKNN_Semisupervised
+    return run_DualRefKNN_Semisupervised(data_train, data_test, **kwargs).ravel()
+def run_TiFAD(data_train, data_test, **kwargs):
+    from .models.TiFAD import TiFAD
+    clf = TiFAD(mode="semi", **kwargs)
+    clf.fit(data_train)
+    return clf.decision_function(data_test).ravel()
+
+def run_TiFAD_ZS(data, **kwargs):
+    from .models.TiFAD import TiFAD
+    clf = TiFAD(mode="zero-shot", **kwargs)
+    clf.fit(data)
+    return clf.decision_function(data).ravel()
+def run_Syntropic_MP(data_train, data_test, **kwargs):
+    from .models.Syntropic_MP import run_Syntropic_MP_Semisupervised
+    return run_Syntropic_MP_Semisupervised(data_train, data_test, **kwargs).ravel()
 
 def run_AxonAD(
         data_train, data_test, win_size=100, d_model=64, num_heads=4,
@@ -652,6 +693,59 @@ def run_VERITY_AD(data_train, data_test, **kwargs):
     from .models.VERITY_AD import run_VERITY_AD_Semisupervised
     score = run_VERITY_AD_Semisupervised(data_train, data_test, HP=kwargs)
     return np.asarray(score).ravel()
+
+
+
+def run_Anlu(data_train, data_test, **kwargs):
+    """Run frozen Anlu with the normal prefix as its reference input."""
+    from .models.Anlu import Anlu
+
+    detector = Anlu(**kwargs)
+    detector.fit(data_train)
+    return detector.decision_function(data_test).ravel()
+def run_SRSA(data, window_size=2048, step_size=512, device=None, checkpoint_path=None):
+    """Run the frozen, observation-only six-scale Softplus detector."""
+    from .models.SRSA import SRSA
+
+    detector = SRSA(window_size=window_size, step_size=step_size,
+                    device=device, checkpoint_path=checkpoint_path)
+    return detector.fit(data).decision_scores_
+def run_TopoVoid_02B_Acoustic(data_train, data_test, **kwargs):
+    try:
+        from .models.TopoVoid_02B_Acoustic import run_TopoVoid_02B_Acoustic_Semisupervised
+    except ImportError as exc:
+        import platform
+        import sys
+        libc_info = " ".join(x for x in platform.libc_ver() if x) or "unknown"
+        raise ImportError(
+            "Failed to load TopoVoid_02B_Acoustic native extension on "
+            f"{platform.system()} {platform.machine()} (Python {sys.version.split()[0]}, libc={libc_info}). "
+            "Precompiled binaries are provided for Linux x86_64 (GLIBC >= 2.14) on Python 3.9 to 3.13 "
+            "and require an editable or package-data install containing TSB_AD/models/TopoVoid_02B_Acoustic*.so. "
+            f"Original error: {exc}"
+        ) from exc
+    score = run_TopoVoid_02B_Acoustic_Semisupervised(data_train, data_test, **kwargs)
+    return np.asarray(score).ravel()
+def run_PrismAD(data_train, data_test, **kwargs):
+    from .models.PrismAD import run_PrismAD_Semisupervised
+    return run_PrismAD_Semisupervised(data_train, data_test, **kwargs).ravel()
+
+
+def run_NeuroPrism(data_train, data_test, **kwargs):
+    from .models.NeuroPrism import run_NeuroPrism_Semisupervised
+    return run_NeuroPrism_Semisupervised(data_train, data_test, **kwargs).ravel()
+
+def run_VETime(data, variant, win_size=None, max_tokens=2048,
+               device=None, checkpoint=None, model_id=None,
+               cache_dir=None):
+    from .models.VETime import VETime
+    detector = VETime(variant=variant, input_c=data.shape[1], device=device,
+                      checkpoint=checkpoint, model_id=model_id, cache_dir=cache_dir,
+                      win_size=win_size, max_tokens=max_tokens)
+    return detector.zero_shot(data)
+def run_MSGeomAD(data_train, data_test, **kwargs):
+    from .models.MSGeomAD import run_MSGeomAD as _run
+    return _run(data_train, data_test, **kwargs).ravel()
 
 
 def run_MR_TRACE(data, device="auto", checkpoint=None):
