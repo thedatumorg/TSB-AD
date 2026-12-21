@@ -170,10 +170,12 @@ class RAFA(BaseDetector):
         genuine neighbours (from ``d2_list``) fall within the radius.
         It is never aggregated over the inference set.
 
-        Returns ``(radius, med_dist, median_s_in_r)``: the global radius,
-        the median squared-L2 distance of the pooled calibration pairs
-        within it (baseline for the kNN-distance score), and the MEDIAN
-        in-radius neighbour count over the calibration rows.
+        Returns ``(radius, med_dist, median_s_in_r, max_s_in_r)``: the global
+        radius, the median squared-L2 distance of the pooled calibration pairs
+        within it (baseline for the kNN-distance score), the MEDIAN
+        in-radius neighbour count over the calibration rows, and the MAX
+        in-radius neighbour count over the calibration rows (denominator for
+        the density score).
         """
         W = self.slidingWindow
         s_target = self.calib_samples
@@ -232,7 +234,8 @@ class RAFA(BaseDetector):
         per_row = np.concatenate(
             [(d2 <= radius).sum(axis=1) for d2 in d2_list]).astype(np.float64)
         median_s_in_r = max(float(np.median(per_row)), 0.0)
-        return radius, med_dist, median_s_in_r
+        max_s_in_r = float(per_row.max())
+        return radius, med_dist, median_s_in_r, max_s_in_r
 
 
     # ------------------------------------------------------------------ #
@@ -431,7 +434,7 @@ class RAFA(BaseDetector):
         run_id = uuid.uuid4().hex[:8]
         # (n < 2W already raised above, so pooled calibration always has
         # at least one genuine (W-separated) neighbour pair to work with.)
-        radius, calib_med, median_s_in_r = self._calibrate_pooled([c[1] for c in chunks])
+        radius, calib_med, median_s_in_r, max_s_in_r = self._calibrate_pooled([c[1] for c in chunks])
         # ---- 3) per-chunk scoring with isolated vector DBs -------------- #
         s_in_r_parts = []
         med_dist_parts = []
@@ -459,16 +462,29 @@ class RAFA(BaseDetector):
         # kNN-distance baseline: median of the pooled calibration distances
         # within the radius (computed in _calibrate_pooled).
         calib_med = max(calib_med, 1e-12)
-        # Density score: relative neighbour-count deficit.
-        if median_s_in_r < 1e-12:
-            dens_score = np.ones_like(s_in_r)
+        # ---- 4b) scoring equations (c = 1, negatives capped at 0) ------- #
+        c = 1.0
+        # Density score (uses median_s_in_r and max_s_in_r from calibration):
+        #   dens_score = (c / (-median_s_in_r + max_s_in_r)^3)
+        #                * (-s_in_r + median_s_in_r)^3
+        eps = 1e-9
+        dens_den = max_s_in_r - median_s_in_r
+        if dens_den < eps:
+            dens_score = np.zeros_like(s_in_r)
         else:
-            dens_score = np.maximum(1.0 - s_in_r / median_s_in_r, 0.0)
-        dens_score = np.where(np.isfinite(dens_score), dens_score, 1.0)
-        # kNN-distance score: relative median-distance inflation, clamped
-        # at 0 (NO upper bound — unclipped on top, range [0, +inf)).
-        dist_score = np.maximum(med_dist / calib_med - 1.0, 0.0)
-        dist_score = np.where(np.isfinite(dist_score), dist_score, 1.0)
+            dens_score = (c / dens_den ** 3) * (median_s_in_r - s_in_r) ** 3
+            dens_score = np.where(np.isfinite(dens_score), dens_score, 0.0)
+        dens_score = np.maximum(dens_score, 0.0)
+        # kNN-distance score (always non-negative, capped at 0):
+        #   dist_score = (c / (radius - calibrated_median_distance)^3)
+        #                * (median_distance - calibrated_median_distance)^3
+        dist_den = radius - calib_med
+        if abs(dist_den) < eps:
+            dist_score = np.zeros_like(med_dist)
+        else:
+            dist_score = (c / dist_den ** 3) * (med_dist - calib_med) ** 3
+            dist_score = np.where(np.isfinite(dist_score), dist_score, 0.0)
+        dist_score = np.maximum(dist_score, 0.0)
         # Final score: mean of the enabled components (see __init__).
         parts = [p for p, on in ((dens_score, self.use_density),
                                  (dist_score, self.use_knn_distance)) if on]
