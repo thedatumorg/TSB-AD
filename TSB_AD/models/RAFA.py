@@ -435,23 +435,27 @@ class RAFA(BaseDetector):
         # (n < 2W already raised above, so pooled calibration always has
         # at least one genuine (W-separated) neighbour pair to work with.)
         radius, calib_med, median_s_in_r, max_s_in_r = self._calibrate_pooled([c[1] for c in chunks])
-        # ---- 3) per-chunk scoring with isolated vector DBs -------------- #
+        # ---- 3) ONE shared vector DB: ingest ALL chunks, then score ---- #
+        self._db_dir = tempfile.mkdtemp(prefix="rafa_")
+        self._db = VectorDB(path=self._db_dir)
+        self._db.set_collection(name=f"rafa_{run_id}")
         s_in_r_parts = []
         med_dist_parts = []
         all_idx = []
+        # Loop 1: ingest every chunk, using GLOBAL window positions as IDs
+        # (unique across chunks — stride_h = max_chunk - W + 1 makes the
+        # per-chunk window-start ranges adjacent, so no collisions).
         for offset, Zc, idxc in chunks:
             gidx = np.asarray(idxc) + offset  # GLOBAL series positions
-            self._db_dir = tempfile.mkdtemp(prefix="rafa_")
-            self._db = VectorDB(path=self._db_dir)
-            self._db.set_collection(name=f"rafa_{run_id}")
-            # Ingest with GLOBAL window positions as IDs (unique across
-            # chunks, no collisions) instead of the per-chunk row index.
             self._db.ingest(Zc, ids=[str(int(g)) for g in gidx])
+        # Loop 2: score every chunk against the single shared collection.
+        for offset, Zc, idxc in chunks:
+            gidx = np.asarray(idxc) + offset  # GLOBAL series positions
             s_in_r_c, med_dist_c = self._score_windows(Zc, radius, gidx)
             s_in_r_parts.append(s_in_r_c)
             med_dist_parts.append(med_dist_c)
-            self.close()  # drop this chunk's DB before the next one
             all_idx.append(gidx)
+        self.close()  # release the single shared DB
         all_idx = np.concatenate(all_idx)
         s_in_r = np.concatenate(s_in_r_parts)
         med_dist = np.concatenate(med_dist_parts)
