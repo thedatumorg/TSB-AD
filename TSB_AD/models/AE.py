@@ -379,7 +379,9 @@ class AutoEncoder(BaseDetector):
             X = Window(window = self.slidingWindow).convert(X)
 
         X = check_array(X)
-        X = self.scaler.transform(X.T).T
+        # scale each window by its own min and max, as fit() does for the training windows (the fitted scaler
+        # holds one column per training window, so it cannot transform a test split of another length)
+        X = MinMaxScaler(feature_range=(0,1)).fit_transform(X.T).T
 
         # note the shuffle may be true but should be False
         if self.preprocessing:
