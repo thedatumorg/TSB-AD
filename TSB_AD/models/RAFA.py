@@ -101,6 +101,13 @@ class RAFA(BaseDetector):
         self._db_dir = None
         self._db = None
         self.decision_scores_ = None
+        # Filled by fit_dataset (calibration state — NOT the windows/IDs,
+        # which inference() receives as arguments, since they are already
+        # ingested in the DB).
+        self._radius = None
+        self._calib_med = None
+        self._median_s_in_r = None
+        self._max_s_in_r = None
 
     def _make_windows(self, X):
         """Stride-1 windows of the raw series (no normalization).
@@ -380,6 +387,87 @@ class RAFA(BaseDetector):
         return s_in_r, med_dist  # combined into the score in fit()
 
     # ------------------------------------------------------------------ #
+    def fit_dataset(self, chunks):
+        """Prepare the detector for inference from pre-windowed chunks.
+
+        Parameters
+        ----------
+        chunks : list of (offset, Z_chunk, idx_local)
+            Windowed segments of the series (same layout ``fit`` builds
+            internally). ``Z_chunk`` rows are the raw windows; ``idx_local``
+            are their starts within the segment.
+
+        Steps: calibrate (radius + baselines) over ALL chunks, then ingest
+        every chunk into ONE shared vector DB using GLOBAL window positions
+        as IDs. After this call the model is fit: ``inference()`` can be
+        used on any list of (Z, ids).
+
+        Returns
+        -------
+        self
+        """
+        run_id = uuid.uuid4().hex[:8]  # unique per fit_dataset call
+        radius, calib_med, median_s_in_r, max_s_in_r = self._calibrate_pooled(
+            [Z for _, Z, _ in chunks])
+        self._radius = radius
+        self._calib_med = max(calib_med, 1e-12)
+        self._median_s_in_r = median_s_in_r
+        self._max_s_in_r = max_s_in_r
+        # ONE shared vector DB: ingest ALL chunks (loop 1).
+        self._db_dir = tempfile.mkdtemp(prefix="rafa_")
+        self._db = VectorDB(path=self._db_dir)
+        self._db.set_collection(name=f"rafa_{run_id}")
+        for offset, Zc, idxc in chunks:
+            gidx = np.asarray(idxc) + offset  # GLOBAL series positions
+            self._db.ingest(Zc, ids=[str(int(g)) for g in gidx])
+        return self
+
+    def inference(self, Z, ids):
+        """Score windows using the calibrated model and the vector DB.
+
+        Parameters
+        ----------
+        Z : array, shape (M, W)
+            Raw windows to score (must match the fit-time window width).
+        ids : array-like of int
+            GLOBAL window start positions of the rows of Z (the same IDs
+            the DB was ingested with are NOT required — any IDs work; they
+            are only used for same-series overlap filtering).
+
+        Returns
+        -------
+        win_score : array, shape (M,)
+            Per-window anomaly scores (higher = more anomalous).
+
+        Raises
+        ------
+        RuntimeError
+            If ``fit_dataset`` has not been called yet.
+        """
+        if self._db is None or self._radius is None:
+            raise RuntimeError("fit_dataset() must be called before inference().")
+        s_in_r, med_dist = self._score_windows(
+            np.asarray(Z, dtype=np.float64), self._radius, np.asarray(ids))
+        c = 1.0
+        eps = 1e-9
+        dens_den = self._max_s_in_r - self._median_s_in_r
+        if dens_den < eps:
+            dens_score = np.zeros_like(s_in_r)
+        else:
+            dens_score = (c / dens_den ** 3) * (self._median_s_in_r - s_in_r) ** 3
+        dens_score = np.maximum(dens_score, 0.0)
+        dist_den = self._radius - self._calib_med
+        if abs(dist_den) < eps:
+            dist_score = np.zeros_like(med_dist)
+        else:
+            dist_score = (c / dist_den ** 3) * (med_dist - self._calib_med) ** 3
+            dist_score = np.where(np.isfinite(dist_score), dist_score, 0.0)
+        dist_score = np.maximum(dist_score, 0.0)
+        parts = [p for p, on in ((dens_score, self.use_density),
+                                 (dist_score, self.use_knn_distance)) if on]
+        return np.mean(parts, axis=0)
+
+    # ------------------------------------------------------------------ #
     def fit(self, X):
         """Build the self-reference index, calibrate, and score.
 
@@ -427,72 +515,21 @@ class RAFA(BaseDetector):
             seg = X[start:min(start + max_chunk, n)]
             Zc, idxc = self._make_windows(seg)
             chunks.append((start, Zc, idxc))
-        # ---- 2) global radius (samples drawn across ALL chunks) -------- #
-        # Unique per fit() call, so parallel runs (e.g. the three ablation
-        # experiments on the same series) can never share or collide on a
-        # collection name.
-        run_id = uuid.uuid4().hex[:8]
+        # ---- 2) calibrate + ingest ALL chunks into one shared DB -------- #
         # (n < 2W already raised above, so pooled calibration always has
         # at least one genuine (W-separated) neighbour pair to work with.)
-        radius, calib_med, median_s_in_r, max_s_in_r = self._calibrate_pooled([c[1] for c in chunks])
-        # ---- 3) ONE shared vector DB: ingest ALL chunks, then score ---- #
-        self._db_dir = tempfile.mkdtemp(prefix="rafa_")
-        self._db = VectorDB(path=self._db_dir)
-        self._db.set_collection(name=f"rafa_{run_id}")
-        s_in_r_parts = []
-        med_dist_parts = []
+        self.fit_dataset(chunks)
+        # ---- 3) score every chunk against the single shared collection -- #
+        win_parts = []
         all_idx = []
-        # Loop 1: ingest every chunk, using GLOBAL window positions as IDs
-        # (unique across chunks — stride_h = max_chunk - W + 1 makes the
-        # per-chunk window-start ranges adjacent, so no collisions).
         for offset, Zc, idxc in chunks:
             gidx = np.asarray(idxc) + offset  # GLOBAL series positions
-            self._db.ingest(Zc, ids=[str(int(g)) for g in gidx])
-        # Loop 2: score every chunk against the single shared collection.
-        for offset, Zc, idxc in chunks:
-            gidx = np.asarray(idxc) + offset  # GLOBAL series positions
-            s_in_r_c, med_dist_c = self._score_windows(Zc, radius, gidx)
-            s_in_r_parts.append(s_in_r_c)
-            med_dist_parts.append(med_dist_c)
+            win_parts.append(self.inference(Zc, gidx))
             all_idx.append(gidx)
-        self.close()  # release the single shared DB
         all_idx = np.concatenate(all_idx)
-        s_in_r = np.concatenate(s_in_r_parts)
-        med_dist = np.concatenate(med_dist_parts)
-        # ---- 4) baselines + rescale -------------------------------------- #
-        # Density baseline: MEDIAN in-radius count over the calibration
-        # rows (from _calibrate_pooled — calibration data, NOT aggregated
-        # over the inference set).
-        # kNN-distance baseline: median of the pooled calibration distances
-        # within the radius (computed in _calibrate_pooled).
-        calib_med = max(calib_med, 1e-12)
-        # ---- 4b) scoring equations (c = 1, negatives capped at 0) ------- #
-        c = 1.0
-        # Density score (uses median_s_in_r and max_s_in_r from calibration):
-        #   dens_score = (c / (-median_s_in_r + max_s_in_r)^3)
-        #                * (-s_in_r + median_s_in_r)^3
-        eps = 1e-9
-        dens_den = max_s_in_r - median_s_in_r
-        if dens_den < eps:
-            dens_score = np.zeros_like(s_in_r)
-        else:
-            dens_score = (c / dens_den ** 3) * (median_s_in_r - s_in_r) ** 3
-        dens_score = np.maximum(dens_score, 0.0)
-        # kNN-distance score (always non-negative, capped at 0):
-        #   dist_score = (c / (radius - calibrated_median_distance)^3)
-        #                * (median_distance - calibrated_median_distance)^3
-        dist_den = radius - calib_med
-        if abs(dist_den) < eps:
-            dist_score = np.zeros_like(med_dist)
-        else:
-            dist_score = (c / dist_den ** 3) * (med_dist - calib_med) ** 3
-            dist_score = np.where(np.isfinite(dist_score), dist_score, 0.0)
-        dist_score = np.maximum(dist_score, 0.0)
-        # Final score: mean of the enabled components (see __init__).
-        parts = [p for p, on in ((dens_score, self.use_density),
-                                 (dist_score, self.use_knn_distance)) if on]
-        win_score = np.mean(parts, axis=0)
-        # ---- 5) fold window scores back onto the series timeline -------- #
+        win_score = np.concatenate(win_parts)
+        self.close()  # release the single shared DB
+        # ---- 4) fold window scores back onto the series timeline -------- #
         # Center-join: each window's score is placed at the window CENTER
         # (start + W//2). With window-continuous chunking, centers of
         # consecutive windows are <= W apart, so a direct assignment
