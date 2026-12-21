@@ -477,7 +477,6 @@ class RAFA(BaseDetector):
             dens_score = np.zeros_like(s_in_r)
         else:
             dens_score = (c / dens_den ** 3) * (median_s_in_r - s_in_r) ** 3
-            dens_score = np.where(np.isfinite(dens_score), dens_score, 0.0)
         dens_score = np.maximum(dens_score, 0.0)
         # kNN-distance score (always non-negative, capped at 0):
         #   dist_score = (c / (radius - calibrated_median_distance)^3)
