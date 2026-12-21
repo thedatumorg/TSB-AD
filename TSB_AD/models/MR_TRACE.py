@@ -1,4 +1,4 @@
-"""MR-TRACE for the multivariate TSB-AD benchmark."""
+"""MR-TRACE(ZS) for the multivariate TSB-AD benchmark."""
 from functools import lru_cache
 
 import numpy as np
@@ -9,21 +9,66 @@ from ._mr_trace import build_model, normalize_windows
 from ._mr_trace_weights import load_weights
 
 
+SCALES = (1, 2, 4, 8, 16, 32)
+
+
 def _restore(logits, centers, length, d):
-    """Activate on the native grid. Cover [c - 6d, c + 6d) for each block center c."""
-    scores = np.logaddexp(0., logits)
+    """Max-pool logits over [c - 6d, c + 6d) for each block center c."""
     if d == 1:
-        return scores
+        return logits
     # Integer samples with the same contributing blocks share one maximum.
     cuts = np.unique(np.clip(np.ceil(np.r_[0, centers - 6*d, centers + 6*d, length]),
                              0, length).astype(np.int64))
     left = np.searchsorted(centers, cuts[:-1] - 6*d, side="right")
     right = np.searchsorted(centers, cuts[:-1] + 6*d, side="right")
-    out = scores[left]
+    out = logits[left]
     for offset in range(1, int((right - left).max())):
         idx = left + offset
-        np.maximum(out, scores[np.minimum(idx, len(scores)-1)], out=out, where=idx < right)
+        np.maximum(out, logits[np.minimum(idx, len(logits)-1)], out=out, where=idx < right)
     return np.repeat(out, np.diff(cuts))
+
+
+def _block_stats(x):
+    """Peak and log moments of exp(x), shifted for extreme logits."""
+    peak = x.max()
+    offset = peak if abs(peak) >= 300 else 0.
+    u = np.exp(x - offset)
+    return peak, offset + np.log(u.mean()), 2 * offset + np.log((u * u).mean())
+
+
+def _softplus(x):
+    return np.log1p(np.exp(x)) if np.max(x) < 700 else np.logaddexp(0., x)
+
+
+def _fuse(z):
+    """Combine six aligned logit streams using only the input series."""
+    z = np.asarray(z, dtype=np.float64)
+    if z.ndim != 2 or z.shape[0] != len(SCALES) or not z.shape[1] or not np.isfinite(z).all():
+        raise ValueError("Expected six finite, nonempty logit streams")
+
+    # Require a full detector window per block on the original scale grid.
+    blocks = 8
+    scales = np.asarray(SCALES)
+    valid = (z.shape[1] + scales - 1) // scales >= blocks * 2048
+    stats = np.zeros((len(scales), 3))
+    for i in np.flatnonzero(valid):
+        parts = np.array_split(z[i], blocks)
+        stats[i] = np.median([_block_stats(part) for part in parts], axis=0)
+
+    log_mean = stats[valid, 1]
+    if log_mean.size and (log_mean.max() > 700 or np.exp(log_mean).mean() > 1.):
+        # Leave unsupported scales untouched and relax the penalty above the peak.
+        peak = stats[:, 0, None]
+        energy = (_softplus(stats[:, 2]) * valid)[:, None]
+        discount = np.exp(-np.maximum(0., z - peak))
+        adjusted = z - np.maximum(0., peak) - energy * discount
+        return _softplus(adjusted).mean(axis=0)
+
+    # Limit unusually wide streams, then half-weight the two extreme scores.
+    sd = z.std(axis=1)
+    scale = np.maximum(1., sd / max(float(np.median(sd)), 1e-10))
+    scores = np.sort(_softplus(z / scale[:, None]), axis=0)
+    return (scores[1:-1].sum(axis=0) + .5 * (scores[0] + scores[-1])) / 5.
 
 
 class _Reader:
@@ -103,8 +148,8 @@ class _Reader:
     @torch.inference_mode()
     def score(self, x):
         n = len(x)
-        result = np.zeros(n, dtype=np.float64)
-        for d in (1, 2, 4, 8, 16, 32):
+        aligned = np.empty((len(SCALES), n), dtype=np.float64)
+        for i, d in enumerate(SCALES):
             starts = np.arange(0, n, d)
             ends = np.minimum(starts + d, n)
             centers = (starts + ends - 1) * 0.5
@@ -113,10 +158,11 @@ class _Reader:
             else:
                 sums = np.add.reduceat(x, starts, axis=0, dtype=np.float64)
                 pooled = (sums / (ends - starts)[:, None]).astype(np.float32)
-            result += _restore(self.view(pooled), centers, n, d)
+            aligned[i] = _restore(self.view(pooled), centers, n, d)
+        result = _fuse(aligned)
         if not np.isfinite(result).all():
-            raise FloatingPointError("MR-TRACE returned nonfinite scores")
-        return result / 6
+            raise FloatingPointError("MR-TRACE(ZS) returned nonfinite scores")
+        return result
 
 
 @lru_cache(maxsize=1)
@@ -125,7 +171,7 @@ def _reader(device, checkpoint):
 
 
 class MR_TRACE(BaseDetector):
-    """Frozen MR-TRACE. One continuous anomaly score per input timestamp."""
+    """Frozen MR-TRACE(ZS). One continuous anomaly score per input timestamp."""
     def __init__(self, device="auto", checkpoint=None):
         super().__init__()
         self.device = device

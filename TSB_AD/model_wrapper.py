@@ -6,7 +6,7 @@ from sklearn.preprocessing import MinMaxScaler
 from .utils.slidingWindows import find_length_rank
 
 Unsupervise_AD_Pool = ['FFT', 'SR', 'NORMA', 'Series2Graph', 'Sub_IForest', 'IForest', 'LOF', 'Sub_LOF', 'POLY', 'MatrixProfile', 'Sub_PCA', 'PCA', 'HBOS',
-                        'Sub_HBOS', 'KNN', 'Sub_KNN','KMeansAD', 'KMeansAD_U', 'KShapeAD', 'COPOD', 'CBLOF', 'COF', 'EIF', 'RobustPCA', 'MMPAD', 'Lag_Llama', 'TimesFM', 'Chronos', 'MOMENT_ZS', 'TSPulse_ZS', 'Time_RCD', 'HSF_U', 'HSF_Causal', 'SRSA', 'TiFAD_ZS', 'KNN_MeanRef', 'MR-TRACE']
+                        'Sub_HBOS', 'KNN', 'Sub_KNN','KMeansAD', 'KMeansAD_U', 'KShapeAD', 'COPOD', 'CBLOF', 'COF', 'EIF', 'RobustPCA', 'MMPAD', 'Lag_Llama', 'TimesFM', 'Chronos', 'MOMENT_ZS', 'TSPulse_ZS', 'Time_RCD', 'HSF_U', 'HSF_Causal', 'SRSA', 'TiFAD_ZS', 'KNN_MeanRef', 'MR-TRACE(ZS)']
 Semisupervise_AD_Pool = ['Left_STAMPi', 'SAND', 'MCD', 'Sub_MCD', 'OCSVM', 'Sub_OCSVM', 'AutoEncoder', 'CNN', 'LSTMAD', 'TranAD', 'USAD', 'OmniAnomaly', 'PatchTST',
                         'AnomalyTransformer', 'TimesNet', 'FITS', 'Donut', 'OFA', 'MOMENT_FT', 'M2N2', 'TSPulse_FT', 'xLSTMAD', 'CHARM', 'StreamVAE', 'HSF', 'PaAno_PAI', 'SHADE', 'TimeRCD_MAFT', 'AxonAD', 'VERITY_AD', 'Syntropic', 'Anlu', 'DualRefKNN', 'GravBits', 'DRkNN', 'TiFAD', 'TopoVoid_02B_Acoustic', 'PrismAD', 'NeuroPrism', 'Syntropic_MP', 'MSGeomAD']
 
@@ -748,10 +748,10 @@ def run_MSGeomAD(data_train, data_test, **kwargs):
     return _run(data_train, data_test, **kwargs).ravel()
 
 
-def run_MR_TRACE(data, device="auto", checkpoint=None):
+def run_MR_TRACE_ZS(data, device="auto", checkpoint=None):
     from .models.MR_TRACE import MR_TRACE
     return MR_TRACE(device=device, checkpoint=checkpoint).fit(data).decision_scores_
 
 
 # The benchmark dispatcher resolves the external name verbatim via globals().
-globals()["run_MR-TRACE"] = run_MR_TRACE
+globals()["run_MR-TRACE(ZS)"] = run_MR_TRACE_ZS
