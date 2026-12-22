@@ -74,6 +74,12 @@ class RAFA(BaseDetector):
         Maximum number of rows sampled for the pairwise-distance
         calibration (default 1000; the whole collection is used if it is
         smaller).
+    chunk_size : int or None
+        If an int, the series is split into consecutive chunks of this
+        length and each chunk is scored independently (its own windows,
+        calibration and collection); the per-chunk timelines are then
+        concatenated. If None (default), the whole series is scored in
+        one pass.
     margin : int
         Extra neighbours fetched beyond ``k + 2W`` for HNSW recall.
     contamination : float
@@ -84,7 +90,8 @@ class RAFA(BaseDetector):
     def __init__(self, slidingWindow=100, n_neighbors=100,
                  radius_percentile=0.15, calib_samples=1000,
                  margin=20, step=25, n_jobs=1, contamination=0.1,
-                 use_density=True, use_knn_distance=False):
+                 use_density=True, use_knn_distance=False,
+                 chunk_size=None):
         super().__init__(contamination=contamination)
         # Score toggles: final score = mean of the enabled components.
         #   use_density       -> ReLU(1 - count_in_radius / median_count_in_radius)
@@ -100,6 +107,7 @@ class RAFA(BaseDetector):
         self.calib_samples = int(calib_samples)
         self.margin = int(margin)
         self.step = max(1, int(step))
+        self.chunk_size = chunk_size
         self.n_jobs = int(n_jobs)
         self._db_dir = None
         self._db = None
@@ -394,14 +402,18 @@ class RAFA(BaseDetector):
 
     # ------------------------------------------------------------------ #
     def fit(self, X):
-        """Build the self-reference index, calibrate, and score.
+        """Score the series and cache the result in ``decision_scores_``.
+
+        If ``chunk_size`` is a positive int, the series is split into
+        consecutive chunks of at most ``chunk_size`` samples and each chunk
+        is scored independently by :meth:`fit_chunk`; the per-chunk
+        timelines are concatenated into the final score. Otherwise the
+        whole series is scored in a single :meth:`fit_chunk` call.
 
         Parameters
         ----------
         X : array-like, shape (n,) or (n, d)
             The series to be scored — univariate (n,) or multivariate (n, d).
-            Transductive: the score is computed on X itself and cached in
-            ``decision_scores_`` (shape (n,)).
 
         Returns
         -------
@@ -413,6 +425,32 @@ class RAFA(BaseDetector):
         elif X.ndim != 2:
             raise ValueError(f"X must be 1D (n,) or 2D (n, d); got shape {X.shape}")
         n = X.shape[0]
+        if self.chunk_size is None:
+            self.decision_scores_ = self.fit_chunk(X)
+        else:
+            cs = int(self.chunk_size)
+            if cs < 1:
+                raise ValueError(f"chunk_size must be a positive int or None, got {self.chunk_size}")
+            self.decision_scores_ = np.concatenate(
+                [self.fit_chunk(X[i:i + cs]) for i in range(0, n, cs)])
+        return self
+
+    def fit_chunk(self, X):
+        """Build the self-reference index, calibrate, and score one chunk.
+
+        Parameters
+        ----------
+        X : array-like, shape (n,) or (n, d)
+            The chunk to be scored.
+
+        Returns
+        -------
+        timeline : ndarray, shape (n,)
+            The per-sample anomaly timeline for this chunk (does NOT touch
+            ``decision_scores_`` — :meth:`fit` assembles the final one).
+        """
+        X = np.asarray(X, dtype=np.float64)
+        n = X.shape[0]
         # FAIL FAST: calibration needs >= 2 genuinely (W-separated) windows,
         # i.e. starts 0 and W must both fit => n >= 2W. Series shorter than
         # that cannot be scored — tell the caller up front.
@@ -423,9 +461,9 @@ class RAFA(BaseDetector):
                 f"samples are required so every window has a non-overlapping "
                 f"genuine neighbour for calibration. Use a smaller "
                 f"slidingWindow or provide a longer series.")
-        # ---- 1) window the full series (one matrix, no chunking) -------- #
+        # ---- 1) window the chunk (one matrix) --------------------------- #
         Z, idx = self._make_windows(X)
-        gidx = np.asarray(idx)  # GLOBAL window start positions (== IDs)
+        gidx = np.asarray(idx)  # window start positions within this chunk
         # ---- 2) calibrate (radius + baselines) over the window rows ----- #
         # (n < 2W already raised above, so calibration always has at least
         # one genuine (W-separated) neighbour pair to work with.)
@@ -437,8 +475,7 @@ class RAFA(BaseDetector):
             win_score = self._score_all_windows(Z, gidx)
         finally:
             self.close()  # release the DB regardless of scoring outcome
-        self.decision_scores_ = self._fold_timeline(n, gidx, win_score)
-        return self
+        return self._fold_timeline(n, gidx, win_score)
 
     def ingest_series(self, Z, gidx):
         """Create a fresh vector DB for this run and ingest the windows.
