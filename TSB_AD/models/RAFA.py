@@ -105,6 +105,8 @@ class RAFA(BaseDetector):
         self.debug_label = ''
         self._last_k_fetch = None
         self._last_k_used = None
+        self._last_s_in_r = None
+        self._last_med_dist = None
         # Score toggles: final score = mean of the enabled components.
         #   use_density       -> ReLU(1 - count_in_radius / median_count_in_radius)
         #   use_knn_distance  -> max(0, median_dist_in_radius / calib_median_dist - 1)  # [0, +inf)
@@ -128,6 +130,7 @@ class RAFA(BaseDetector):
         self.decision_scores_ = None
         # Filled by fit() (calibration state).
         self._radius = None
+        self._radii = []
         self._calib_med = None
         self._median_s_in_r = None
 
@@ -233,6 +236,7 @@ class RAFA(BaseDetector):
         # take the MEDIAN and MAX across all calibration rows.
         per_row = (d2 <= radius).sum(axis=1).astype(np.float64)
         self._radius = radius
+        self._radii.append(radius)
         self._calib_med = max(med_dist, 1e-12)
         # Baseline in-radius count: prefer the median over calibration rows;
         # if it is zero (majority of calibration rows had no in-radius
@@ -413,6 +417,8 @@ class RAFA(BaseDetector):
         if self._db is None or self._radius is None:
             raise RuntimeError("fit() must be called before scoring.")
         s_in_r, med_dist = self._score_windows(Z, self._radius, gidx)
+        self._last_s_in_r = s_in_r
+        self._last_med_dist = med_dist
         avg = self._median_s_in_r
         if avg < 1e-12:
             dens_score = np.ones_like(s_in_r)
@@ -501,18 +507,42 @@ class RAFA(BaseDetector):
             win_score = self._score_all_windows(Z, gidx)
         finally:
             self.close()  # release the DB regardless of scoring outcome
+        # ---- 5) optional debug row -------------------------------------- #
         if self.debug_csv:
             import csv, os as _os
+            s = getattr(self, '_last_s_in_r', None)
+            fin = np.isfinite(s) if s is not None else None
             new = not _os.path.exists(self.debug_csv)
             with open(self.debug_csv, 'a', newline='') as f:
                 w = csv.writer(f)
                 if new:
                     w.writerow(['series', 'n_samples', 'n_windows',
-                                'k_inference', 'k_inference_used'])
+                                'k_inference', 'k_inference_used',
+                                'radius_percentile', 'radius',
+                                'radius_min', 'radius_max',
+                                'median_s_in_r', 's_in_r_min', 's_in_r_max',
+                                'median_dist'])
                 w.writerow([self.debug_label, int(n), int(Z.shape[0]),
                             int(self._last_k_fetch),
-                            int(self._last_k_used or 0)])
+                            int(self._last_k_used or 0),
+                            self.radius_percentile,
+                            float(self._radius),
+                            float(min(self._radii)) if self._radii else '',
+                            float(max(self._radii)) if self._radii else '',
+                            float(self._median_s_in_r or 0.0),
+                            float(s[fin].min()) if fin is not None and fin.any() else '',
+                            float(s[fin].max()) if fin is not None and fin.any() else '',
+                            self._fmt_med_dist()])
         return self._fold_timeline(n, gidx, win_score)
+
+    def _fmt_med_dist(self):
+        """Median per-window median-distance for the last series (debug)."""
+        d = getattr(self, '_last_med_dist', None)
+        if d is None:
+            return ''
+        d = np.asarray(d)
+        d = d[np.isfinite(d)]
+        return float(np.median(d)) if d.size else ''
 
     def ingest_series(self, Z, gidx):
         """Create a fresh vector DB for this run and ingest the windows.
