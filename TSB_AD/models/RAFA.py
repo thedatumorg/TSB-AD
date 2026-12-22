@@ -82,6 +82,12 @@ class RAFA(BaseDetector):
         one pass.
     margin : int
         Extra neighbours fetched beyond ``k + 2W`` for HNSW recall.
+    k_min : int
+        Lower bound on the number of candidates fetched per window at
+        inference time (default 200). The planned ``k + 2W + margin``
+        fetch is raised to this value when it is smaller (still capped
+        at the collection size), so short collections are scored with
+        at least this many candidates.
     contamination : float
         Passed to BaseDetector for API compatibility; unused (the metric
         layer sweeps thresholds).
@@ -89,10 +95,16 @@ class RAFA(BaseDetector):
 
     def __init__(self, slidingWindow=100, n_neighbors=100,
                  radius_percentile=0.15, calib_samples=1000,
-                 margin=20, step=25, n_jobs=1, contamination=0.1,
+                 margin=20, k_min=200, step=25, n_jobs=1, contamination=0.1,
                  use_density=True, use_knn_distance=False,
-                 chunk_size=None):
+                 chunk_size=None, debug_csv=None):
         super().__init__(contamination=contamination)
+        # Optional debug dump: if set to a path, append one row per scored
+        # series (n_samples, n_windows, k_inference) to that CSV.
+        self.debug_csv = debug_csv
+        self.debug_label = ''
+        self._last_k_fetch = None
+        self._last_k_used = None
         # Score toggles: final score = mean of the enabled components.
         #   use_density       -> ReLU(1 - count_in_radius / median_count_in_radius)
         #   use_knn_distance  -> max(0, median_dist_in_radius / calib_median_dist - 1)  # [0, +inf)
@@ -106,6 +118,7 @@ class RAFA(BaseDetector):
         self.radius_percentile = float(radius_percentile)
         self.calib_samples = int(calib_samples)
         self.margin = int(margin)
+        self.k_min = max(1, int(k_min))
         self.step = max(1, int(step))
         self.chunk_size = chunk_size
         self.n_jobs = int(n_jobs)
@@ -276,8 +289,15 @@ class RAFA(BaseDetector):
         # that fraction of rows can lie in-radius in a well-spread series):
         # no need — and no HNSW risk — to fetch beyond it.
         k_cap = max(1, int(self.radius_percentile * M))
+        # k_min floor: at least self.k_min neighbours, but never more than
+        # the collection actually holds (a collection smaller than k_min
+        # is the whole collection, so the floor shrinks to its size).
+        n_coll = self._db.count() if self._db is not None else M
+        floor = min(self.k_min, n_coll)
         k_max = min(M - 1, k_cap) if M > 1 else 1
-        k_fetch = max(1, min(k + 2 * W + self.margin, k_max)) if M > 1 else max(k, 1)
+        k_max = max(k_max, floor)
+        k_fetch = max(1, min(max(k + 2 * W + self.margin, floor), k_max)) if M > 1 else max(k, floor)
+        self._last_k_fetch = k_fetch
         s_in_r = np.zeros(M, dtype=np.float64)
         med_dist = np.full(M, radius)  # median squared-L2 dist of in-radius
         # genuine neighbours (kNN-distance score); rows with no genuine
@@ -291,6 +311,7 @@ class RAFA(BaseDetector):
             if todo.size == 0:
                 break
             k_cur = min(cur_k, k_max)
+            self._last_k_used = k_cur
             try:
                 ids, dists = self._db.query_batch(Z[todo], k_cur)
             except Exception as exc:
@@ -475,6 +496,17 @@ class RAFA(BaseDetector):
             win_score = self._score_all_windows(Z, gidx)
         finally:
             self.close()  # release the DB regardless of scoring outcome
+        if self.debug_csv:
+            import csv, os as _os
+            new = not _os.path.exists(self.debug_csv)
+            with open(self.debug_csv, 'a', newline='') as f:
+                w = csv.writer(f)
+                if new:
+                    w.writerow(['series', 'n_samples', 'n_windows',
+                                'k_inference', 'k_inference_used'])
+                w.writerow([self.debug_label, int(n), int(Z.shape[0]),
+                            int(self._last_k_fetch),
+                            int(self._last_k_used or 0)])
         return self._fold_timeline(n, gidx, win_score)
 
     def ingest_series(self, Z, gidx):

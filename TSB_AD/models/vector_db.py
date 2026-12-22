@@ -67,6 +67,13 @@ class VectorDB:
         )
 
     # ------------------------------------------------------------------ #
+    def count(self) -> int:
+        """Return the number of documents currently in the collection."""
+        if self._collection is None:
+            return 0
+        return int(self._collection.count())
+
+    # ------------------------------------------------------------------ #
     def ingest(self, Z: np.ndarray, ids: list[str] | None = None,
                batch_size: int = 2000):
         """Add raw windows to the collection.

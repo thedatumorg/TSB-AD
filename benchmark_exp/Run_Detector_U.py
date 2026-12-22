@@ -65,10 +65,13 @@ if __name__ == '__main__':
 
         start_time = time.time()
 
+        hp_file = dict(Optimal_Det_HP)
+        if hp_file.get('debug_csv'):
+            hp_file['debug_label'] = filename.split('.')[0]
         if args.AD_Name in Semisupervise_AD_Pool:
-            output = run_Semisupervise_AD(args.AD_Name, data_train, data, **Optimal_Det_HP)
+            output = run_Semisupervise_AD(args.AD_Name, data_train, data, **hp_file)
         elif args.AD_Name in Unsupervise_AD_Pool:
-            output = run_Unsupervise_AD(args.AD_Name, data, **Optimal_Det_HP)
+            output = run_Unsupervise_AD(args.AD_Name, data, **hp_file)
         else:
             raise Exception(f"{args.AD_Name} is not defined")
 

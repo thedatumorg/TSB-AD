@@ -36,6 +36,10 @@ eval_results/metrics/RAFA_per_file.csv
 
 # local helper scripts, not for sharing
 scratch/
+benchmark_exp/scratch/
+
+# RAFA debug instrumentation dumps (local only)
+RAFA_*_debug.csv
 
 # agent rules (local, never commit)
 .clinerules
