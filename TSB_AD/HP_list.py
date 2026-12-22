@@ -303,6 +303,7 @@ Uni_algo_HP_dict = {
         'patch_size': [32, 64, 128],
     },
     'MSGeomAD': {},
+    'MSGeomADv2': {},
 }
 
 Optimal_Uni_algo_HP_dict = {
@@ -374,6 +375,7 @@ Optimal_Uni_algo_HP_dict = {
     'PrismAD': {},
     'NeuroPrism': {'seed': 2024},
     'MSGeomAD': {'weights': (2.0, 1.4, 0.6, 1.0, 0.5), 'clip_bounds': (-5.0, 20.0), 'top2_mix': 0.25},
+    'MSGeomADv2': {'k': 3, 'g_point': 4.0, 'qdiv': 16, 'v1_weight': 0.35},
 }
 
 Uni_algo_HP_dict['VETime'] = {
