@@ -182,7 +182,7 @@ class RAFA(BaseDetector):
         Z = np.asarray(Z, dtype=np.float64)
         W = self.slidingWindow
         M = Z.shape[0]
-        grid = np.arange(0, M, max(W // self.step, 1))
+        grid = np.arange(0, M, int(np.ceil(W / self.step)))
         m = min(max(self.calib_samples, 2), grid.size)
         if m <= 1:
             raise ValueError(
