@@ -6,9 +6,11 @@ calibrated "normal" radius.
 
 Calibration (fit time)
 ----------------------
-1. Sample ``calib_samples`` (<= 1000) rows from the collection.
-2. Compute the per-row ``n_neighbors`` nearest genuine (off-diagonal,
-   non-overlapping: start times >= W apart) squared L2 distances.
+1. Calibrate the fetch count ``k`` (``_k_for``); sample ``calib_samples``
+   (<= 1000) rows from the ingested Chroma collection.
+2. For each sampled row, fetch its ``k`` nearest neighbours from Chroma
+   and drop the self row and overlaps (|dt| < W) — the same filter
+   inference uses.
 3. ``radius = P{radius_percentile}`` of that distance sample (calibrated,
    not a hyperparameter).
 4. ``median_s_in_r`` = MEDIAN, over the sampled calibration rows, of the
@@ -130,9 +132,9 @@ class RAFA(BaseDetector):
         self.decision_scores_ = None
         # Filled by fit() (calibration state).
         self._radius = None
-        self._radii = []
         self._calib_med = None
         self._median_s_in_r = None
+        self._k_calibrated = None
 
     def _make_windows(self, X):
         """Strided windows of the raw series (no normalization).
@@ -176,27 +178,51 @@ class RAFA(BaseDetector):
         return Z.astype(np.float64, copy=False), idx
 
     # ------------------------------------------------------------------ #
-    def _calibrate_pooled(self, Z):
-        """Calibrate the radius AND the baseline in-radius counts from a
-        sample of the (single) window matrix.
+    def _k_for(self, M):
+        """Calibrated fetch count for a collection of ``M`` rows.
 
-        The baselines are measured on the CALIBRATION data only: for every
-        sampled row, count how many of its genuine neighbours (rows >= W
-        apart — on a strided grid every off-diagonal row qualifies, so the
-        full distance matrix is used) fall within the radius. They are never
-        aggregated over the scored set.
+        One formula, used BOTH at calibration time (to calibrate ``k``)
+        and at inference time (as the calibrated ``k``): planned
+        ``n_neighbors + 2W + margin``, floored by ``k_min`` (capped at the
+        collection size) and capped at the share of the collection the
+        radius can cover (``P{radius_percentile}``).
+        """
+        W = self.slidingWindow
+        if M <= 1:
+            return max(1, min(self.n_neighbors, M))
+        k_cap = max(1, int(self.radius_percentile * M))
+        n_coll = self._db.count() if self._db is not None else M
+        floor = min(self.k_min, n_coll)
+        k_max = min(M - 1, k_cap)
+        k_max = max(k_max, floor)
+        return max(1, min(max(self.n_neighbors + 2 * W + self.margin, floor), k_max))
 
-        Results are stored on the instance (``self._radius``,
-        ``self._calib_med``, ``self._median_s_in_r``)
-        and nothing is returned: the radius, the median squared-L2 distance
-        of the calibration pairs within it (baseline for the kNN-distance
-        score), the MEDIAN in-radius neighbour count over the calibration
-        rows, and the MAX in-radius neighbour count over the calibration
-        rows (denominator for the density score).
+    # ------------------------------------------------------------------ #
+    def _calibrate_pooled(self, Z, gidx):
+        """Calibrate k, the radius, and the baselines — via the Chroma DB.
+
+        Everything the detector uses is calibrated on the ingested
+        collection (never aggregated over the inference set):
+
+        1. ``k`` = :meth:`_k_for` (stored as ``self._k_calibrated``; the
+           very fetch count reused at inference time).
+        2. Sample <= ``calib_samples`` (1000) rows from the collection.
+        3. Query Chroma for the ``k`` nearest neighbours of each sampled
+           row; drop invalid slots and non-genuine rows (|dt| < W) — the
+           SAME filter inference uses.
+        4. ``radius`` = ``P{radius_percentile}`` of the pooled genuine
+           kNN distances.
+        5. Baselines over the calibration rows only (dedup with the same
+           :meth:`_mutual_dedup` rule): MEDIAN in-radius count
+           (``self._median_s_in_r``) and MEDIAN in-radius distance
+           (``self._calib_med``).
         """
         Z = np.asarray(Z, dtype=np.float64)
+        gidx = np.asarray(gidx, dtype=np.int64)
         W = self.slidingWindow
         M = Z.shape[0]
+        self._k_calibrated = self._k_for(M)
+        k = self._k_calibrated
         grid = np.arange(0, M, int(np.ceil(W / self.step)))
         m = min(max(self.calib_samples, 2), grid.size)
         if m <= 1:
@@ -205,46 +231,57 @@ class RAFA(BaseDetector):
                 "genuinely (W-separated) windows to calibrate on")
         sel = grid if m == grid.size else grid[np.unique(
             np.linspace(0, grid.size - 1, m).astype(int))]
-        m = sel.size
-        k_eff = min(self.n_neighbors, m - 1)
         S = Z[sel]
-        nrm = (S ** 2).sum(axis=1)
-        d2 = np.maximum(nrm[:, None] + nrm[None, :] - 2.0 * (S @ S.T), 0.0)
-        np.fill_diagonal(d2, np.inf)  # self-pair; grid spacing >= W
-        part = np.argpartition(d2, k_eff, axis=1)[:, :k_eff]
-        d = d2[np.arange(m)[:, None], part]
-        d_knn = d[np.isfinite(d)]
-        if d_knn.size == 0:
+        qids, dists = self._db.query_batch(S, k)
+        # Per sampled row: drop invalid slots and non-genuine candidates
+        # (same rule as _score_windows: self row + |dt| < W).
+        rows = []
+        for j in range(m):
+            cand = qids[j]
+            d = dists[j]
+            mask = (cand >= 0) & np.isfinite(d)
+            cand = cand[mask]
+            d = d[mask]
+            if cand.size == 0:
+                raise RuntimeError(
+                    "RAFA calibration failed: Chroma returned no candidates "
+                    "— the collection appears to be empty.")
+            genuine = (cand != gidx[sel[j]]) & (np.abs(cand - gidx[sel[j]]) >= W)
+            rows.append((cand[genuine], d[genuine]))
+        d_pool = np.concatenate([d for _, d in rows if d.size]) if rows else np.zeros(0)
+        if d_pool.size == 0:
             raise ValueError(
-                "RAFA calibration failed: no calibration samples with >= 2 "
-                "genuine neighbours")
-        d_knn[d_knn < 1e-7] = 0.0
-        pct = self.radius_percentile * 100
-        radius = float(np.percentile(d_knn, pct))
+                "RAFA calibration failed: no calibration samples with >= 1 "
+                "genuine neighbour")
+        d_pool[d_pool < 1e-7] = 0.0
+        radius = float(np.percentile(d_pool, self.radius_percentile * 100))
         if radius <= 1e-9:
-            pos = d_knn[d_knn > 0]
+            pos = d_pool[d_pool > 0]
             radius = (float(pos[0]) if pos.size > 0 else 1e-9) * 0.5
         radius = max(radius, 1e-9)
-        # kNN-distance baseline: median of the calibration pair distances
-        # within the radius. Always non-empty: the radius is a percentile of
-        # these very distances, so a fixed share of the pool is <= it (and
-        # if the radius is 0, the pool is all zeros, still <= radius).
-        dists = d2[np.isfinite(d2)]
-        med_dist = float(np.median(dists[dists <= radius]))
-        # Per calibration ROW, count how many of its genuine neighbours fall
-        # within the radius (the diagonal is inf, so it never counts), then
-        # take the MEDIAN and MAX across all calibration rows.
-        per_row = (d2 <= radius).sum(axis=1).astype(np.float64)
+        # Per calibration ROW: count genuine in-radius neighbours (deduped
+        # with the shared within-window rule) and their median distance.
+        counts = np.zeros(m, dtype=np.float64)
+        dmeds = np.full(m, radius, dtype=np.float64)
+        for j, (cand, d) in enumerate(rows):
+            if cand.size == 0:
+                continue
+            in_r = d <= radius
+            if not in_r.any():
+                continue
+            c2, d2 = self._mutual_dedup(cand[in_r], d[in_r], W)
+            counts[j] = float(c2.size)
+            if c2.size:
+                dmeds[j] = float(np.median(d2))
         self._radius = radius
-        self._radii.append(radius)
-        self._calib_med = max(med_dist, 1e-12)
+        self._calib_med = max(float(np.median(dmeds)), 1e-12)
         # Baseline in-radius count: prefer the median over calibration rows;
         # if it is zero (majority of calibration rows had no in-radius
         # neighbour), fall back to the mean; if that is also zero, there is
         # nothing to normalise against — leave it at 0 (callers guard).
-        self._median_s_in_r = float(np.median(per_row))
+        self._median_s_in_r = float(np.median(counts))
         if self._median_s_in_r <= 0.0:
-            self._median_s_in_r = float(np.mean(per_row))
+            self._median_s_in_r = float(np.mean(counts))
         self._median_s_in_r = max(self._median_s_in_r, 0.0)
 
 
@@ -263,6 +300,8 @@ class RAFA(BaseDetector):
         order = np.argsort(cand, kind="stable")
         c = cand[order]
         dd = d[order]
+        if c.size == 0:
+            return c, dd
         kept = [0]  # indices into c/dd of kept rows (first one always kept)
         for j in range(1, c.size):
             if c[j] - c[kept[-1]] >= W:
@@ -292,20 +331,12 @@ class RAFA(BaseDetector):
         """
         M = Z.shape[0]
         W = self.slidingWindow  # timestep units (Z may be (M, d*W) when multivariate)
-        k = self.n_neighbors
-        # Cap the fetch at the same percentage of the collection the radius
-        # covers (radius = P{radius_percentile} of kNN distances -> at most
-        # that fraction of rows can lie in-radius in a well-spread series):
-        # no need — and no HNSW risk — to fetch beyond it.
-        k_cap = max(1, int(self.radius_percentile * M))
-        # k_min floor: at least self.k_min neighbours, but never more than
-        # the collection actually holds (a collection smaller than k_min
-        # is the whole collection, so the floor shrinks to its size).
-        n_coll = self._db.count() if self._db is not None else M
-        floor = min(self.k_min, n_coll)
-        k_max = min(M - 1, k_cap) if M > 1 else 1
-        k_max = max(k_max, floor)
-        k_fetch = max(1, min(max(k + 2 * W + self.margin, floor), k_max)) if M > 1 else max(k, floor)
+        if self._k_calibrated is None:
+            raise RuntimeError("fit() must be called before scoring.")
+        # The calibrated fetch count (see _calibrate_pooled / _k_for): the
+        # SAME k used to calibrate the radius and the baselines.
+        k_fetch = self._k_calibrated
+        k_max = k_fetch
         self._last_k_fetch = k_fetch
         s_in_r = np.zeros(M, dtype=np.float64)
         med_dist = np.full(M, radius)  # median squared-L2 dist of in-radius
@@ -314,6 +345,7 @@ class RAFA(BaseDetector):
         resolved = np.zeros(M, dtype=bool)
         best = {}  # row -> (cand, d): last successful Chroma candidates for
         # rows awaiting a larger-k re-query (top-k truncated inside radius)
+        dall = {}  # row -> full genuine d_knn array of its LAST fetch (debug)
         cur_k = k_fetch
         while True:
             todo = np.where(~resolved)[0]
@@ -344,6 +376,8 @@ class RAFA(BaseDetector):
                 genuine = (cand != gidx[i]) & (np.abs(cand - gidx[i]) >= W)
                 cand = cand[genuine]
                 d = d[genuine]
+                if d.size > 0:
+                    dall[i] = d  # keeps the LAST (largest-k) fetch per row
                 if d.size == 0:
                     resolved[i] = True
                     best.pop(i, None)
@@ -395,6 +429,10 @@ class RAFA(BaseDetector):
         # calibration rows, measured in _calibrate_pooled (calibration
         # data, not aggregated over the inference set). It is combined
         # with these per-window counts into the score in fit().
+        if dall:
+            self._last_d_all = np.concatenate(list(dall.values()))
+        else:
+            self._last_d_all = np.zeros(0, dtype=np.float64)
         return s_in_r, med_dist  # combined into the score in fit()
 
     # ------------------------------------------------------------------ #
@@ -470,6 +508,11 @@ class RAFA(BaseDetector):
     def fit_chunk(self, X):
         """Build the self-reference index, calibrate, and score one chunk.
 
+        Flow: window the chunk -> ingest all windows into ONE Chroma DB ->
+        calibrate k, radius and baselines BY QUERYING THAT DB (<= 1000
+        sampled rows, same genuine-neighbour filter as inference) -> score
+        every window against the collection with the calibrated k.
+
         Parameters
         ----------
         X : array-like, shape (n,) or (n, d)
@@ -496,12 +539,12 @@ class RAFA(BaseDetector):
         # ---- 1) window the chunk (one matrix) --------------------------- #
         Z, idx = self._make_windows(X)
         gidx = np.asarray(idx)  # window start positions within this chunk
-        # ---- 2) calibrate (radius + baselines) over the window rows ----- #
+        # ---- 2) ingest ALL window rows into ONE vector DB --------------- #
+        self.ingest_series(Z, gidx)
+        # ---- 3) calibrate (k + radius + baselines) via the vector DB ---- #
         # (n < 2W already raised above, so calibration always has at least
         # one genuine (W-separated) neighbour pair to work with.)
-        self._calibrate_pooled(Z)
-        # ---- 3) ingest ALL window rows into ONE vector DB --------------- #
-        self.ingest_series(Z, gidx)
+        self._calibrate_pooled(Z, gidx)
         # ---- 4) score every window against the collection --------------- #
         try:
             win_score = self._score_all_windows(Z, gidx)
@@ -512,6 +555,10 @@ class RAFA(BaseDetector):
             import csv, os as _os
             s = getattr(self, '_last_s_in_r', None)
             fin = np.isfinite(s) if s is not None else None
+            d_all = np.asarray(getattr(self, '_last_d_all', None),
+                               dtype=np.float64)
+            if d_all.size:
+                d_all = d_all[np.isfinite(d_all)]
             new = not _os.path.exists(self.debug_csv)
             with open(self.debug_csv, 'a', newline='') as f:
                 w = csv.writer(f)
@@ -519,19 +566,20 @@ class RAFA(BaseDetector):
                     w.writerow(['series', 'n_samples', 'n_windows',
                                 'k_inference', 'k_inference_used',
                                 'radius_percentile', 'radius',
-                                'radius_min', 'radius_max',
                                 'median_s_in_r', 's_in_r_min', 's_in_r_max',
+                                'd_knn_min', 'd_knn_max', 'd_knn_mean',
                                 'median_dist'])
                 w.writerow([self.debug_label, int(n), int(Z.shape[0]),
                             int(self._last_k_fetch),
                             int(self._last_k_used or 0),
                             self.radius_percentile,
                             float(self._radius),
-                            float(min(self._radii)) if self._radii else '',
-                            float(max(self._radii)) if self._radii else '',
-                            float(self._median_s_in_r or 0.0),
+                            float(np.median(s[fin])) if fin is not None and fin.any() else '',
                             float(s[fin].min()) if fin is not None and fin.any() else '',
                             float(s[fin].max()) if fin is not None and fin.any() else '',
+                            float(d_all.min()) if d_all.size else '',
+                            float(d_all.max()) if d_all.size else '',
+                            float(d_all.mean()) if d_all.size else '',
                             self._fmt_med_dist()])
         return self._fold_timeline(n, gidx, win_score)
 
