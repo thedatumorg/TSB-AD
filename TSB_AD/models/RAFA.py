@@ -130,7 +130,6 @@ class RAFA(BaseDetector):
         self._radius = None
         self._calib_med = None
         self._median_s_in_r = None
-        self._max_s_in_r = None
 
     def _make_windows(self, X):
         """Strided windows of the raw series (no normalization).
@@ -185,7 +184,7 @@ class RAFA(BaseDetector):
         aggregated over the scored set.
 
         Results are stored on the instance (``self._radius``,
-        ``self._calib_med``, ``self._median_s_in_r``, ``self._max_s_in_r``)
+        ``self._calib_med``, ``self._median_s_in_r``)
         and nothing is returned: the radius, the median squared-L2 distance
         of the calibration pairs within it (baseline for the kNN-distance
         score), the MEDIAN in-radius neighbour count over the calibration
@@ -243,7 +242,6 @@ class RAFA(BaseDetector):
         if self._median_s_in_r <= 0.0:
             self._median_s_in_r = float(np.mean(per_row))
         self._median_s_in_r = max(self._median_s_in_r, 0.0)
-        self._max_s_in_r = float(per_row.max())
 
 
     # ------------------------------------------------------------------ #
@@ -535,7 +533,9 @@ class RAFA(BaseDetector):
         self._db_dir = tempfile.mkdtemp(prefix="rafa_")
         self._run_id = os.path.basename(self._db_dir)
         self._db = VectorDB(path=self._db_dir)
-        self._db.set_collection(name=self._run_id)
+        # Chroma rejects names with trailing non-alphanumerics (mkdtemp
+        # produces e.g. "rafa_bho89x1_"); strip trailing underscores.
+        self._db.set_collection(name=self._run_id.rstrip("_"))
         self._db.ingest(Z, ids=[str(int(g)) for g in gidx])
 
     def _fold_timeline(self, n, gidx, win_score):
