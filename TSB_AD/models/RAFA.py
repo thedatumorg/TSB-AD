@@ -248,7 +248,12 @@ class RAFA(BaseDetector):
                     "— the collection appears to be empty.")
             genuine = (cand != gidx[sel[j]]) & (np.abs(cand - gidx[sel[j]]) >= W)
             rows.append((cand[genuine], d[genuine]))
-        d_pool = np.concatenate([d for _, d in rows if d.size]) if rows else np.zeros(0)
+        # FIRST step: obtain the REAL candidates — apply the shared
+        # within-window dedup to each row's genuine kNN set *before* any
+        # radius/count/distance is derived, so every quantity below is
+        # computed on the deduplicated candidate set (mirrors inference).
+        real = [self._mutual_dedup(cand, d, W) for cand, d in rows]
+        d_pool = np.concatenate([d for _, d in real if d.size]) if real else np.zeros(0)
         if d_pool.size == 0:
             raise ValueError(
                 "RAFA calibration failed: no calibration samples with >= 1 "
@@ -259,20 +264,18 @@ class RAFA(BaseDetector):
             pos = d_pool[d_pool > 0]
             radius = (float(pos[0]) if pos.size > 0 else 1e-9) * 0.5
         radius = max(radius, 1e-9)
-        # Per calibration ROW: count genuine in-radius neighbours (deduped
-        # with the shared within-window rule) and their median distance.
+        # Per calibration ROW (over the REAL/deduped candidates): count the
+        # in-radius neighbours and their median distance.
         counts = np.zeros(m, dtype=np.float64)
         dmeds = np.full(m, radius, dtype=np.float64)
-        for j, (cand, d) in enumerate(rows):
+        for j, (cand, d) in enumerate(real):
             if cand.size == 0:
                 continue
             in_r = d <= radius
             if not in_r.any():
                 continue
-            c2, d2 = self._mutual_dedup(cand[in_r], d[in_r], W)
-            counts[j] = float(c2.size)
-            if c2.size:
-                dmeds[j] = float(np.median(d2))
+            counts[j] = float(in_r.sum())
+            dmeds[j] = float(np.median(d[in_r]))
         self._radius = radius
         self._calib_med = max(float(np.median(dmeds)), 1e-12)
         # Baseline in-radius count: prefer the median over calibration rows;
