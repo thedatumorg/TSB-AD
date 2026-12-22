@@ -51,7 +51,7 @@ def test_scores_shape_and_bounds():
 # --------------------------------------------------------------------------- #
 # 2. Calibration values vs. brute force
 # --------------------------------------------------------------------------- #
-def _knn_dist_sample(Z, k, n_calib, seed=0):
+def _knn_dist_sample(Z, k, n_calib, step=1, seed=0):
     """kNN (squared L2) distance distribution within a sample of rows.
 
     Mirrors RAFA._calibrate_pooled: sample rows on a stride-W grid, full
@@ -63,7 +63,7 @@ def _knn_dist_sample(Z, k, n_calib, seed=0):
     W = Z.shape[1]
     M = Z.shape[0]
     s = min(n_calib, M)
-    grid = np.arange(0, M, W)
+    grid = np.arange(0, M, max(W // step, 1))
     if grid.size <= s:
         sel = grid
     else:
@@ -73,8 +73,7 @@ def _knn_dist_sample(Z, k, n_calib, seed=0):
     S = Z[sel]
     sq = (S ** 2).sum(axis=1)
     d2 = np.maximum(sq[:, None] + sq[None, :] - 2.0 * (S @ S.T), 0.0)
-    overlap = np.abs(sel[:, None] - sel[None, :]) < W  # diagonal + near-duplicates
-    d2[overlap] = np.inf
+    np.fill_diagonal(d2, np.inf)  # only the self-pair is excluded (as in RAFA)
     part = np.argpartition(d2, k_eff, axis=1)[:, :k_eff]
     return d2[np.arange(s)[:, None], part]
 
@@ -95,7 +94,7 @@ def test_calibration_matches_brute_force():
     assert np.isfinite(med_dist) and med_dist >= 0.0
     assert np.isfinite(median_s_in_r) and median_s_in_r > 0.0
 
-    d2s = _knn_dist_sample(Z, k, n_calib)  # squared-L2, same as Chroma
+    d2s = _knn_dist_sample(Z, k, n_calib, step=d.step)  # squared-L2, same as Chroma
     # radius = P(radius_percentile*100); default radius_percentile=0.15 -> P15
     pct = d.radius_percentile * 100
     p = float(np.percentile(d2s, pct))
