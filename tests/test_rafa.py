@@ -89,7 +89,9 @@ def test_calibration_matches_brute_force():
     # max_s_in_r.
     d = RAFA(slidingWindow=W, n_neighbors=k, calib_samples=n_calib)
     Z, _ = d._make_windows(x)
-    radius, med_dist, median_s_in_r, _ = d._calibrate_pooled(Z)
+    d._calibrate_pooled(Z)  # stores results on the instance
+    radius, med_dist, median_s_in_r, _ = (
+        d._radius, d._calib_med, d._median_s_in_r, d._max_s_in_r)
     assert radius > 0.0 and np.isfinite(radius)
     assert np.isfinite(med_dist) and med_dist >= 0.0
     assert np.isfinite(median_s_in_r) and median_s_in_r > 0.0
@@ -233,7 +235,8 @@ def test_scoring_matches_brute_force():
     # step=1: the brute-force reference below builds stride-1 windows.
     proto = RAFA(slidingWindow=W, n_neighbors=k, calib_samples=300, step=1)
     Z, idx = proto._make_windows(x)
-    radius, _, median_s_in_r, _ = proto._calibrate_pooled(Z)
+    proto._calibrate_pooled(Z)  # stores results on the instance
+    radius, median_s_in_r = proto._radius, proto._median_s_in_r
     d = RAFA(slidingWindow=W, n_neighbors=k, calib_samples=300, step=1,
              use_knn_distance=False).fit(x)
     expected = _brute_window_scores(Z, idx, k, radius, median_s_in_r)

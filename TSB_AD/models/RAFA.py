@@ -43,6 +43,7 @@ Notes
 
 from __future__ import annotations
 
+import os
 import shutil
 import tempfile
 
@@ -102,6 +103,7 @@ class RAFA(BaseDetector):
         self.n_jobs = int(n_jobs)
         self._db_dir = None
         self._db = None
+        self._run_id = None
         self.decision_scores_ = None
         # Filled by fit() (calibration state).
         self._radius = None
@@ -161,12 +163,13 @@ class RAFA(BaseDetector):
         full distance matrix is used) fall within the radius. They are never
         aggregated over the scored set.
 
-        Returns ``(radius, med_dist, median_s_in_r, max_s_in_r)``: the
-        radius, the median squared-L2 distance of the calibration pairs
-        within it (baseline for the kNN-distance score), the MEDIAN
-        in-radius neighbour count over the calibration rows, and the MAX
-        in-radius neighbour count over the calibration rows (denominator for
-        the density score).
+        Results are stored on the instance (``self._radius``,
+        ``self._calib_med``, ``self._median_s_in_r``, ``self._max_s_in_r``)
+        and nothing is returned: the radius, the median squared-L2 distance
+        of the calibration pairs within it (baseline for the kNN-distance
+        score), the MEDIAN in-radius neighbour count over the calibration
+        rows, and the MAX in-radius neighbour count over the calibration
+        rows (denominator for the density score).
         """
         Z = np.asarray(Z, dtype=np.float64)
         W = self.slidingWindow
@@ -209,9 +212,10 @@ class RAFA(BaseDetector):
         # within the radius (the diagonal is inf, so it never counts), then
         # take the MEDIAN and MAX across all calibration rows.
         per_row = (d2 <= radius).sum(axis=1).astype(np.float64)
-        median_s_in_r = max(float(np.median(per_row)), 0.0)
-        max_s_in_r = float(per_row.max())
-        return radius, med_dist, median_s_in_r, max_s_in_r
+        self._radius = radius
+        self._calib_med = max(med_dist, 1e-12)
+        self._median_s_in_r = max(float(np.median(per_row)), 0.0)
+        self._max_s_in_r = float(per_row.max())
 
 
     # ------------------------------------------------------------------ #
@@ -425,16 +429,9 @@ class RAFA(BaseDetector):
         # ---- 2) calibrate (radius + baselines) over the window rows ----- #
         # (n < 2W already raised above, so calibration always has at least
         # one genuine (W-separated) neighbour pair to work with.)
-        radius, calib_med, median_s_in_r, max_s_in_r = self._calibrate_pooled(Z)
-        self._radius = radius
-        self._calib_med = max(calib_med, 1e-12)
-        self._median_s_in_r = median_s_in_r
-        self._max_s_in_r = max_s_in_r
+        self._calibrate_pooled(Z)
         # ---- 3) ingest ALL window rows into ONE vector DB --------------- #
-        self._db_dir = tempfile.mkdtemp(prefix="rafa_")
-        self._db = VectorDB(path=self._db_dir)
-        self._db.set_collection(name="rafa")
-        self._db.ingest(Z, ids=[str(int(g)) for g in gidx])
+        self.ingest_series(Z, gidx)
         # ---- 4) score every window against the collection --------------- #
         try:
             win_score = self._score_all_windows(Z, gidx)
@@ -442,6 +439,28 @@ class RAFA(BaseDetector):
             self.close()  # release the DB regardless of scoring outcome
         self.decision_scores_ = self._fold_timeline(n, gidx, win_score)
         return self
+
+    def ingest_series(self, Z, gidx):
+        """Create a fresh vector DB for this run and ingest the windows.
+
+        Creates a unique temporary folder, assigns it as the run id,
+        opens the vector DB, sets the collection (named after the run id)
+        and ingests ALL window rows, keyed by their GLOBAL window start
+        positions so candidate IDs can be compared against time gaps.
+
+        Parameters
+        ----------
+        Z : array-like, shape (M, dim)
+            Raw windows to ingest.
+        gidx : array-like of int, shape (M,)
+            GLOBAL window start positions used as the ingestion IDs.
+        """
+        gidx = np.asarray(gidx)
+        self._db_dir = tempfile.mkdtemp(prefix="rafa_")
+        self._run_id = os.path.basename(self._db_dir)
+        self._db = VectorDB(path=self._db_dir)
+        self._db.set_collection(name=self._run_id)
+        self._db.ingest(Z, ids=[str(int(g)) for g in gidx])
 
     def _fold_timeline(self, n, gidx, win_score):
         """Fold per-window scores back onto the series timeline.
@@ -494,6 +513,7 @@ class RAFA(BaseDetector):
             except Exception:
                 pass
             self._db = None
+        self._run_id = None
         if self._db_dir is not None:
             try:
                 shutil.rmtree(self._db_dir, ignore_errors=True)
