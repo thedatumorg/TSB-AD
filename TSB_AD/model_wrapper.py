@@ -747,3 +747,17 @@ def run_MSGeomAD(data_train, data_test, **kwargs):
     from .models.MSGeomAD import run_MSGeomAD as _run
     return _run(data_train, data_test, **kwargs).ravel()
 
+
+Semisupervise_AD_Pool.append('GoiaTSAnomalies')
+
+
+def run_GoiaTSAnomalies_Semisupervised(data_train, data_test, **kwargs):
+    from .models.GoiaTSAnomalies import GoiaTSAnomalies
+
+    detector = GoiaTSAnomalies(**kwargs)
+    detector.fit(data_train)
+
+    return detector.decision_function(data_test)
+
+
+run_GoiaTSAnomalies = run_GoiaTSAnomalies_Semisupervised
