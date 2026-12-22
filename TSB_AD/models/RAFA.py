@@ -440,22 +440,38 @@ class RAFA(BaseDetector):
             win_score = self._score_all_windows(Z, gidx)
         finally:
             self.close()  # release the DB regardless of scoring outcome
-        # ---- 5) fold window scores back onto the series timeline -------- #
-        # Center-join: each window's score is placed at the window CENTER
-        # (start + W//2). Consecutive centers are <= W apart, so a direct
-        # assignment (no pooling needed) leaves at most (W-1)-step gaps,
-        # which we fill by linear interpolation; only the two ends of the
-        # full series are padded (constant) with the first/last score.
-        centers = gidx + self.slidingWindow // 2
-        centers = np.clip(centers, 0, n - 1)
-        # (With stride-1 windows the centers are already unique; np.unique is
-        # a no-op safety net that would keep the MAX score on any collision.)
+        self.decision_scores_ = self._fold_timeline(n, gidx, win_score)
+        return self
+
+    def _fold_timeline(self, n, gidx, win_score):
+        """Fold per-window scores back onto the series timeline.
+
+        Each window's score is placed at its CENTER (start + W//2); the
+        remaining timesteps are filled by linear interpolation, and the
+        two ends of the series are constant-padded with the first/last
+        center score. Colliding centers are merged with the MAX score.
+
+        Parameters
+        ----------
+        n : int
+            Length of the original series.
+        gidx : array-like of int, shape (M,)
+            Window start indices (global positions).
+        win_score : array-like of float, shape (M,)
+            Anomaly score of each window (higher = more anomalous).
+
+        Returns
+        -------
+        np.ndarray of shape (n,)
+            Anomaly score of every timestep in the series.
+        """
+        gidx = np.asarray(gidx, dtype=np.int64)
+        win_score = np.asarray(win_score, dtype=np.float64)
+        centers = np.clip(gidx + self.slidingWindow // 2, 0, n - 1)
         unique_c, inv = np.unique(centers, return_inverse=True)
         merged = np.zeros(unique_c.size, dtype=np.float64)
         np.maximum.at(merged, inv, win_score)
-        timeline = np.interp(np.arange(n), unique_c, merged)
-        self.decision_scores_ = timeline
-        return self
+        return np.interp(np.arange(n), unique_c, merged)
 
     # ------------------------------------------------------------------ #
     def decision_function(self, X=None):
