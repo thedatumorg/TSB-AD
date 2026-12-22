@@ -235,7 +235,14 @@ class RAFA(BaseDetector):
         per_row = (d2 <= radius).sum(axis=1).astype(np.float64)
         self._radius = radius
         self._calib_med = max(med_dist, 1e-12)
-        self._median_s_in_r = max(float(np.median(per_row)), 0.0)
+        # Baseline in-radius count: prefer the median over calibration rows;
+        # if it is zero (majority of calibration rows had no in-radius
+        # neighbour), fall back to the mean; if that is also zero, there is
+        # nothing to normalise against — leave it at 0 (callers guard).
+        self._median_s_in_r = float(np.median(per_row))
+        if self._median_s_in_r <= 0.0:
+            self._median_s_in_r = float(np.mean(per_row))
+        self._median_s_in_r = max(self._median_s_in_r, 0.0)
         self._max_s_in_r = float(per_row.max())
 
 
