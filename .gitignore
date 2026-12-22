@@ -39,3 +39,5 @@ scratch/
 
 # agent rules (local, never commit)
 .clinerules
+
+benchmark_exp/eval/
