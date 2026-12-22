@@ -51,18 +51,17 @@ def test_scores_shape_and_bounds():
 # --------------------------------------------------------------------------- #
 # 2. Calibration values vs. brute force
 # --------------------------------------------------------------------------- #
-def _knn_dist_sample(x, W, k, n_calib, seed=0):
+def _knn_dist_sample(Z, k, n_calib, seed=0):
     """kNN (squared L2) distance distribution within a sample of rows.
 
     Mirrors RAFA._calibrate_pooled: sample rows on a stride-W grid, full
     pairwise matrix on the sample (diagonal -> inf; grid spacing >= W makes
     every off-diagonal pair genuine), per-row k smallest distances.
-    Windows are RAW (un-normalized), exactly as _make_windows produces.
+    ``Z`` is the exact window matrix RAFA._make_windows produces (raw,
+    strided by RAFA.step), so the row set matches the detector's.
     """
-    n = len(x)
-    M = n - W + 1
-    X = x.reshape(-1)
-    Z = np.stack([X[i:i + W] for i in range(M)])
+    W = Z.shape[1]
+    M = Z.shape[0]
     s = min(n_calib, M)
     grid = np.arange(0, M, W)
     if grid.size <= s:
@@ -91,12 +90,12 @@ def test_calibration_matches_brute_force():
     # max_s_in_r.
     d = RAFA(slidingWindow=W, n_neighbors=k, calib_samples=n_calib)
     Z, _ = d._make_windows(x)
-    radius, med_dist, median_s_in_r, _ = d._calibrate_pooled([Z])
+    radius, med_dist, median_s_in_r, _ = d._calibrate_pooled(Z)
     assert radius > 0.0 and np.isfinite(radius)
     assert np.isfinite(med_dist) and med_dist >= 0.0
     assert np.isfinite(median_s_in_r) and median_s_in_r > 0.0
 
-    d2s = _knn_dist_sample(x, W, k, n_calib)  # squared-L2, same as Chroma
+    d2s = _knn_dist_sample(Z, k, n_calib)  # squared-L2, same as Chroma
     # radius = P(radius_percentile*100); default radius_percentile=0.15 -> P15
     pct = d.radius_percentile * 100
     p = float(np.percentile(d2s, pct))
@@ -162,7 +161,7 @@ def test_too_short_for_window_raises():
 # --------------------------------------------------------------------------- #
 # 5. Scoring path vs. brute force
 # --------------------------------------------------------------------------- #
-def _brute_window_scores(x, W, k, radius, median_count, margin=20):
+def _brute_window_scores(Z, gidx, k, radius, median_count, margin=20):
     """Per-window score = max(0, 1 - count/median_count), brute force.
 
     Mirrors RAFA._score_windows: fetch the top ``k_fetch`` candidates
@@ -172,24 +171,31 @@ def _brute_window_scores(x, W, k, radius, median_count, margin=20):
         s_in_r_i  = # genuine neighbours within radius (squared L2)
         score_i   = max(0, 1 - s_in_r_i / median_count)
 
-    Windows are RAW (un-normalized), matching RAFA._make_windows — the
-    detector no longer z-scores each window (see RAFA module docstring).
+    ``Z`` / ``gidx`` are the exact window rows and GLOBAL start positions
+    RAFA._make_windows produces (raw, strided by RAFA.step), so the row
+    set and the genuine-ness test (|dt| >= W) match the detector's.
     """
-    n = len(x)
-    M = n - W + 1
-    X = x.reshape(-1)
-    Z = np.stack([X[i:i + W] for i in range(M)])
-    idx = np.arange(M)
+    n = gidx[-1] + Z.shape[1]
+    M = Z.shape[0]
+    W = Z.shape[1]
     sq = (Z ** 2).sum(axis=1)
     d2 = np.maximum(sq[:, None] + sq[None, :] - 2.0 * (Z @ Z.T), 0.0)
     k_fetch = max(k, min(k + 2 * W + margin, M))
-    part = np.argpartition(d2, k_fetch, axis=1)[:, :k_fetch]
+    if k_fetch >= M:  # argpartition kth must be < M; take all columns
+        part = np.arange(M)[:, None].repeat(M, axis=1)
+    else:
+        part = np.argpartition(d2, k_fetch, axis=1)[:, :k_fetch]
     cand = part
     cdist = d2[np.arange(M)[:, None], part]
     s_in_r = np.zeros(M)
+    pos = np.asarray(gidx)
     for i in range(M):
-        genuine = (cand[i] != i) & (np.abs(cand[i] - i) >= W)
-        cc = cand[i][genuine]
+        # cand[i] = candidate ROW index; convert to GLOBAL positions
+        # (gidx) and test genuine-ness there (|dt| >= W), exactly as
+        # RAFA._score_windows does with its ingestion IDs.
+        candg = pos[cand[i]]
+        genuine = (candg != pos[i]) & (np.abs(candg - pos[i]) >= W)
+        cc = candg[genuine]
         dd = cdist[i][genuine]
         # radius filter FIRST (mirrors RAFA._score_windows): drop
         # out-of-radius candidates before dedup, so a far candidate can
@@ -225,17 +231,18 @@ def test_scoring_matches_brute_force():
     # Same calibration fit() computes (n < max_chunk -> one chunk, so its
     # per-chunk window set is exactly this): radius + median in-radius
     # count over the calibration rows (the scoring baseline).
-    proto = RAFA(slidingWindow=W, n_neighbors=k, calib_samples=300)
-    Z, _ = proto._make_windows(x)
-    radius, _, median_s_in_r, _ = proto._calibrate_pooled([Z])
-    d = RAFA(slidingWindow=W, n_neighbors=k, calib_samples=300, use_knn_distance=False).fit(x)
-    expected = _brute_window_scores(x, W, k, radius, median_s_in_r)
+    # step=1: the brute-force reference below builds stride-1 windows.
+    proto = RAFA(slidingWindow=W, n_neighbors=k, calib_samples=300, step=1)
+    Z, idx = proto._make_windows(x)
+    radius, _, median_s_in_r, _ = proto._calibrate_pooled(Z)
+    d = RAFA(slidingWindow=W, n_neighbors=k, calib_samples=300, step=1,
+             use_knn_distance=False).fit(x)
+    expected = _brute_window_scores(Z, idx, k, radius, median_s_in_r)
     # Fold window scores onto the timeline exactly as RAFA.fit does:
     # center-join (score at window center, max-merge duplicates) +
     # linear interpolation between centers.
     n = len(x)
-    M = n - W + 1
-    centers = np.clip(np.arange(M) + W // 2, 0, n - 1)
+    centers = np.clip(idx + W // 2, 0, n - 1)
     unique_c, inv = np.unique(centers, return_inverse=True)
     merged = np.zeros(unique_c.size)
     np.maximum.at(merged, inv, expected)

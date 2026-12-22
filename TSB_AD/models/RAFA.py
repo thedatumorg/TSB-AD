@@ -45,7 +45,6 @@ from __future__ import annotations
 
 import shutil
 import tempfile
-import uuid
 
 import numpy as np
 
@@ -67,6 +66,9 @@ class RAFA(BaseDetector):
         Percentile (as a fraction, e.g. 0.10 -> P10, 0.05 -> P5,
         0.02 -> P2) of the sampled pairwise kNN distances that defines
         the scoring radius used to count points within reach.
+    step : int
+        Window stride (default 25). Every ``step``-th window start is
+        used; set to 1 for all contiguous windows.
     calib_samples : int
         Maximum number of rows sampled for the pairwise-distance
         calibration (default 1000; the whole collection is used if it is
@@ -80,7 +82,7 @@ class RAFA(BaseDetector):
 
     def __init__(self, slidingWindow=100, n_neighbors=100,
                  radius_percentile=0.15, calib_samples=1000,
-                 margin=20, n_jobs=1, contamination=0.1, max_chunk=100_000,
+                 margin=20, step=25, n_jobs=1, contamination=0.1,
                  use_density=True, use_knn_distance=False):
         super().__init__(contamination=contamination)
         # Score toggles: final score = mean of the enabled components.
@@ -96,70 +98,52 @@ class RAFA(BaseDetector):
         self.radius_percentile = float(radius_percentile)
         self.calib_samples = int(calib_samples)
         self.margin = int(margin)
+        self.step = max(1, int(step))
         self.n_jobs = int(n_jobs)
-        self.max_chunk = int(max_chunk)
         self._db_dir = None
         self._db = None
         self.decision_scores_ = None
-        # Filled by fit_dataset (calibration state — NOT the windows/IDs,
-        # which inference() receives as arguments, since they are already
-        # ingested in the DB).
+        # Filled by fit() (calibration state).
         self._radius = None
         self._calib_med = None
         self._median_s_in_r = None
         self._max_s_in_r = None
 
     def _make_windows(self, X):
-        """Stride-1 windows of the raw series (no normalization).
+        """Strided windows of the raw series (no normalization).
 
         X can be:
           - 1D array of shape (n,) for a univariate series
           - 2D array of shape (n, d) for a multivariate series (d channels)
 
+        Windows are taken every ``self.step``-th start (default 25; set
+        step=1 for all contiguous windows).
+
         Returns (Z, idx) where Z has shape (M, W) for univariate input or
-        (M, d*W) for multivariate input (each d×W window flattened to a
-        d*W-length vector), and idx = window start indices.
+        (M, d*W) for multivariate input (each d×W window flattened), and
+        idx = window start indices.
         """
         X = np.asarray(X, dtype=np.float64)
         if X.ndim == 1:
             X = X.reshape(-1)
-            n = X.shape[0]
             d = 1
         elif X.ndim == 2:
-            n, d = X.shape
-            if d == 1:
-                # Univariate passed as (n, 1): treat as a 1D series so the
-                # windowing below yields (M, ws) rows, not (M, ws, 1).
+            if X.shape[1] == 1:
                 X = X.reshape(-1)
+                d = 1
+            d = 1 if X.ndim == 1 else X.shape[1]
         else:
             raise ValueError(f"X must be 1D (n,) or 2D (n, d); got shape {X.shape}")
-        # FIXED window: always self.slidingWindow (a class attribute). Never
-        # recomputed per call — ingestion and inference must use the SAME
-        # window width or the kNN distance scores become inconsistent.
         ws = self.slidingWindow
+        n = X.shape[0]
         if n < ws:
             raise ValueError(
                 f"series length {n} is too short for RAFA window size {ws}")
-        stride = 1  # stride-1 windows (subsampled to max_rows below if long)
-        M = n - ws + 1
-        # Keep the per-chunk collection small (HNSW + exact passes scale
-        # with this): subsample the stride-1 starts to at most ~4000 rows,
-        # spanning the whole chunk so every region of the timeline is
-        # still covered by some window (scores fold back by max-pool).
-        max_rows = 4000
-        if M > max_rows:
-            step = max(2, int(np.ceil(M / max_rows)))
-            idx = np.arange(0, M, step)
-            M = idx.size
-        elif stride == 1:
-            idx = np.arange(M)
-        else:
-            idx = np.arange(0, M * stride, stride)
+        idx = np.arange(0, n - ws + 1, self.step)   # strided window starts
         if d == 1:
             Z = X[np.add.outer(idx, np.arange(ws))].copy()
         else:
             # Multivariate: each window is (ws, d) → flatten to (ws*d,)
-            # sliding_window_view(X, ws, axis=0) → (n-ws+1, ws, d)
             wv = np.lib.stride_tricks.sliding_window_view(X, ws, axis=0)
             Z = wv[idx].reshape(idx.size, -1).copy()
         # Raw (un-normalized) window rows — calibration and scoring both
@@ -167,58 +151,47 @@ class RAFA(BaseDetector):
         return Z.astype(np.float64, copy=False), idx
 
     # ------------------------------------------------------------------ #
-    def _calibrate_pooled(self, Z_list):
-        """Calibrate the radius AND the baseline in-radius count from
-        samples drawn across ALL chunks of the series (one global value,
-        not per-chunk).
+    def _calibrate_pooled(self, Z):
+        """Calibrate the radius AND the baseline in-radius counts from a
+        sample of the (single) window matrix.
 
-        The baseline count (``median_s_in_r``) is measured on the
-        CALIBRATION data: for every sampled row, count how many of its
-        genuine neighbours (from ``d2_list``) fall within the radius.
-        It is never aggregated over the inference set.
+        The baselines are measured on the CALIBRATION data only: for every
+        sampled row, count how many of its genuine neighbours (rows >= W
+        apart — on a strided grid every off-diagonal row qualifies, so the
+        full distance matrix is used) fall within the radius. They are never
+        aggregated over the scored set.
 
-        Returns ``(radius, med_dist, median_s_in_r, max_s_in_r)``: the global
-        radius, the median squared-L2 distance of the pooled calibration pairs
+        Returns ``(radius, med_dist, median_s_in_r, max_s_in_r)``: the
+        radius, the median squared-L2 distance of the calibration pairs
         within it (baseline for the kNN-distance score), the MEDIAN
         in-radius neighbour count over the calibration rows, and the MAX
         in-radius neighbour count over the calibration rows (denominator for
         the density score).
         """
+        Z = np.asarray(Z, dtype=np.float64)
         W = self.slidingWindow
-        s_target = self.calib_samples
-        per = max(2, s_target // max(len(Z_list), 1))
-        parts = []    # pooled genuine kNN distances (radius estimation)
-        d2_list = []  # FULL (m, m) squared-L2 distance matrices (one per
-        # chunk) — the row structure is preserved so the per-row in-radius
-        # count is measured per calibration row, not per chunk
-        for Z in Z_list:
-            M = Z.shape[0]
-            grid = np.arange(0, M, W)
-            m = min(per, grid.size)
-            if m <= 1:
-                continue
-            sel = grid if m == grid.size else grid[np.unique(
-                np.linspace(0, grid.size - 1, m).astype(int))]
-            m = sel.size
-            k_eff = min(self.n_neighbors, m - 1)
-            S = Z[sel]
-            nrm = (S ** 2).sum(axis=1)
-            d2 = np.maximum(nrm[:, None] + nrm[None, :] - 2.0 * (S @ S.T), 0.0)
-            np.fill_diagonal(d2, np.inf)  # self-pair; grid spacing >= W
-            part = np.argpartition(d2, k_eff, axis=1)[:, :k_eff]
-            d = d2[np.arange(m)[:, None], part]
-            d = d[np.isfinite(d)]
-            if d.size:
-                parts.append(d)
-                # Keep the FULL (m, m) matrix (diagonal = inf) so the row
-                # structure survives: a flattened array would let us only
-                # count in-radius pairs for the whole chunk, not per row.
-                d2_list.append(d2)
-        if not parts:
+        M = Z.shape[0]
+        grid = np.arange(0, M, W)
+        m = min(max(self.calib_samples, 2), grid.size)
+        if m <= 1:
+            raise ValueError(
+                "RAFA calibration failed: the series has no pair of "
+                "genuinely (W-separated) windows to calibrate on")
+        sel = grid if m == grid.size else grid[np.unique(
+            np.linspace(0, grid.size - 1, m).astype(int))]
+        m = sel.size
+        k_eff = min(self.n_neighbors, m - 1)
+        S = Z[sel]
+        nrm = (S ** 2).sum(axis=1)
+        d2 = np.maximum(nrm[:, None] + nrm[None, :] - 2.0 * (S @ S.T), 0.0)
+        np.fill_diagonal(d2, np.inf)  # self-pair; grid spacing >= W
+        part = np.argpartition(d2, k_eff, axis=1)[:, :k_eff]
+        d = d2[np.arange(m)[:, None], part]
+        d_knn = d[np.isfinite(d)]
+        if d_knn.size == 0:
             raise ValueError(
                 "RAFA calibration failed: no calibration samples with >= 2 "
-                "genuine neighbours in any chunk of the series")
-        d_knn = np.concatenate(parts)
+                "genuine neighbours")
         d_knn[d_knn < 1e-7] = 0.0
         pct = self.radius_percentile * 100
         radius = float(np.percentile(d_knn, pct))
@@ -226,20 +199,16 @@ class RAFA(BaseDetector):
             pos = d_knn[d_knn > 0]
             radius = (float(pos[0]) if pos.size > 0 else 1e-9) * 0.5
         radius = max(radius, 1e-9)
-        # kNN-distance baseline: median of ALL pooled calibration distances
-        # within the radius. Always non-empty: the radius is a percentile
-        # of these very distances, so a fixed share of the pool is <= it
-        # (and if the radius is 0, the pool is all zeros, still <= radius).
-        # 1) all genuine pair distances (finite off-diagonals across every
-        # chunk), for the median distance. Always non-empty: the radius is a
-        # percentile of these very distances, so a fixed share is <= it.
-        dists = np.concatenate([d2[np.isfinite(d2)] for d2 in d2_list])
+        # kNN-distance baseline: median of the calibration pair distances
+        # within the radius. Always non-empty: the radius is a percentile of
+        # these very distances, so a fixed share of the pool is <= it (and
+        # if the radius is 0, the pool is all zeros, still <= radius).
+        dists = d2[np.isfinite(d2)]
         med_dist = float(np.median(dists[dists <= radius]))
-        # 2) per calibration ROW, count how many of its genuine neighbours
-        # fall within the radius (the diagonal is inf, so it never counts),
-        # then take the MEDIAN across all calibration rows.
-        per_row = np.concatenate(
-            [(d2 <= radius).sum(axis=1) for d2 in d2_list]).astype(np.float64)
+        # Per calibration ROW, count how many of its genuine neighbours fall
+        # within the radius (the diagonal is inf, so it never counts), then
+        # take the MEDIAN and MAX across all calibration rows.
+        per_row = (d2 <= radius).sum(axis=1).astype(np.float64)
         median_s_in_r = max(float(np.median(per_row)), 0.0)
         max_s_in_r = float(per_row.max())
         return radius, med_dist, median_s_in_r, max_s_in_r
@@ -387,67 +356,25 @@ class RAFA(BaseDetector):
         return s_in_r, med_dist  # combined into the score in fit()
 
     # ------------------------------------------------------------------ #
-    def fit_dataset(self, chunks):
-        """Prepare the detector for inference from pre-windowed chunks.
+    def _score_all_windows(self, Z, gidx):
+        """Combine the calibrated model and the vector DB into a per-window
+        score (higher = more anomalous) for the whole window set.
 
         Parameters
         ----------
-        chunks : list of (offset, Z_chunk, idx_local)
-            Windowed segments of the series (same layout ``fit`` builds
-            internally). ``Z_chunk`` rows are the raw windows; ``idx_local``
-            are their starts within the segment.
-
-        Steps: calibrate (radius + baselines) over ALL chunks, then ingest
-        every chunk into ONE shared vector DB using GLOBAL window positions
-        as IDs. After this call the model is fit: ``inference()`` can be
-        used on any list of (Z, ids).
-
-        Returns
-        -------
-        self
-        """
-        run_id = uuid.uuid4().hex[:8]  # unique per fit_dataset call
-        radius, calib_med, median_s_in_r, max_s_in_r = self._calibrate_pooled(
-            [Z for _, Z, _ in chunks])
-        self._radius = radius
-        self._calib_med = max(calib_med, 1e-12)
-        self._median_s_in_r = median_s_in_r
-        self._max_s_in_r = max_s_in_r
-        # ONE shared vector DB: ingest ALL chunks (loop 1).
-        self._db_dir = tempfile.mkdtemp(prefix="rafa_")
-        self._db = VectorDB(path=self._db_dir)
-        self._db.set_collection(name=f"rafa_{run_id}")
-        for offset, Zc, idxc in chunks:
-            gidx = np.asarray(idxc) + offset  # GLOBAL series positions
-            self._db.ingest(Zc, ids=[str(int(g)) for g in gidx])
-        return self
-
-    def inference(self, Z, ids):
-        """Score windows using the calibrated model and the vector DB.
-
-        Parameters
-        ----------
-        Z : array, shape (M, W)
-            Raw windows to score (must match the fit-time window width).
-        ids : array-like of int
-            GLOBAL window start positions of the rows of Z (the same IDs
-            the DB was ingested with are NOT required — any IDs work; they
-            are only used for same-series overlap filtering).
+        Z : array, shape (M, W) or (M, d*W)
+            Raw windows to score (the very rows ingested at fit time).
+        gidx : array-like of int
+            GLOBAL window start positions of the rows of Z (the ingestion
+            IDs; used for same-series overlap filtering).
 
         Returns
         -------
         win_score : array, shape (M,)
-            Per-window anomaly scores (higher = more anomalous).
-
-        Raises
-        ------
-        RuntimeError
-            If ``fit_dataset`` has not been called yet.
         """
         if self._db is None or self._radius is None:
-            raise RuntimeError("fit_dataset() must be called before inference().")
-        s_in_r, med_dist = self._score_windows(
-            np.asarray(Z, dtype=np.float64), self._radius, np.asarray(ids))
+            raise RuntimeError("fit() must be called before scoring.")
+        s_in_r, med_dist = self._score_windows(Z, self._radius, gidx)
         avg = self._median_s_in_r
         if avg < 1e-12:
             dens_score = np.ones_like(s_in_r)
@@ -492,48 +419,37 @@ class RAFA(BaseDetector):
                 f"samples are required so every window has a non-overlapping "
                 f"genuine neighbour for calibration. Use a smaller "
                 f"slidingWindow or provide a longer series.")
-        max_chunk = max(self.max_chunk, self.slidingWindow + 1)
-        # ---- 1) per-chunk windowing (window-continuous) --------------- #
-        # Chunks must be window-continuous: stride = max_chunk - W + 1 so
-        # consecutive chunks overlap by (W - 1) timesteps. Every stride-1
-        # window of the full series (start s, span [s, s+W)) is therefore
-        # fully contained in at least one chunk, and the join (score placed
-        # at the window center) never has a gap at a chunk boundary.
-        Wmax = self.slidingWindow
-        stride_h = max(1, max_chunk - Wmax + 1)
-        starts = [s for s in range(0, n, stride_h) if s + max_chunk <= n]
-        if not starts or starts[-1] + max_chunk < n:
-            starts.append(max(0, n - max_chunk))
-        chunks = []  # (offset, Z_chunk, idx_local)
-        for start in starts:
-            seg = X[start:min(start + max_chunk, n)]
-            Zc, idxc = self._make_windows(seg)
-            chunks.append((start, Zc, idxc))
-        # ---- 2) calibrate + ingest ALL chunks into one shared DB -------- #
-        # (n < 2W already raised above, so pooled calibration always has
-        # at least one genuine (W-separated) neighbour pair to work with.)
-        self.fit_dataset(chunks)
-        # ---- 3) score every chunk against the single shared collection -- #
-        win_parts = []
-        all_idx = []
-        for offset, Zc, idxc in chunks:
-            gidx = np.asarray(idxc) + offset  # GLOBAL series positions
-            win_parts.append(self.inference(Zc, gidx))
-            all_idx.append(gidx)
-        all_idx = np.concatenate(all_idx)
-        win_score = np.concatenate(win_parts)
-        self.close()  # release the single shared DB
-        # ---- 4) fold window scores back onto the series timeline -------- #
+        # ---- 1) window the full series (one matrix, no chunking) -------- #
+        Z, idx = self._make_windows(X)
+        gidx = np.asarray(idx)  # GLOBAL window start positions (== IDs)
+        # ---- 2) calibrate (radius + baselines) over the window rows ----- #
+        # (n < 2W already raised above, so calibration always has at least
+        # one genuine (W-separated) neighbour pair to work with.)
+        radius, calib_med, median_s_in_r, max_s_in_r = self._calibrate_pooled(Z)
+        self._radius = radius
+        self._calib_med = max(calib_med, 1e-12)
+        self._median_s_in_r = median_s_in_r
+        self._max_s_in_r = max_s_in_r
+        # ---- 3) ingest ALL window rows into ONE vector DB --------------- #
+        self._db_dir = tempfile.mkdtemp(prefix="rafa_")
+        self._db = VectorDB(path=self._db_dir)
+        self._db.set_collection(name="rafa")
+        self._db.ingest(Z, ids=[str(int(g)) for g in gidx])
+        # ---- 4) score every window against the collection --------------- #
+        try:
+            win_score = self._score_all_windows(Z, gidx)
+        finally:
+            self.close()  # release the DB regardless of scoring outcome
+        # ---- 5) fold window scores back onto the series timeline -------- #
         # Center-join: each window's score is placed at the window CENTER
-        # (start + W//2). With window-continuous chunking, centers of
-        # consecutive windows are <= W apart, so a direct assignment
-        # (no mean/max pooling needed) leaves at most (W-1)-step gaps,
+        # (start + W//2). Consecutive centers are <= W apart, so a direct
+        # assignment (no pooling needed) leaves at most (W-1)-step gaps,
         # which we fill by linear interpolation; only the two ends of the
         # full series are padded (constant) with the first/last score.
-        centers = all_idx + self.slidingWindow // 2
+        centers = gidx + self.slidingWindow // 2
         centers = np.clip(centers, 0, n - 1)
-        # Merge duplicate centers (chunk overlap can yield the same center):
-        # keep the MAX score (most anomalous view wins).
+        # (With stride-1 windows the centers are already unique; np.unique is
+        # a no-op safety net that would keep the MAX score on any collision.)
         unique_c, inv = np.unique(centers, return_inverse=True)
         merged = np.zeros(unique_c.size, dtype=np.float64)
         np.maximum.at(merged, inv, win_score)
