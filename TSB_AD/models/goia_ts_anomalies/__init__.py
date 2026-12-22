@@ -1,0 +1,1 @@
+DIGESTS = {'config.json': '005d1316fbdf7663eac443360af89c062507b7430869e9f7c7f9edce541c62c9', 'model.safetensors': 'c7e62e759fac271fbf5518be77aa6003485b975f23c684a7676757dd68f95422'}
