@@ -87,10 +87,11 @@ def test_calibration_matches_brute_force():
     rng = np.random.default_rng(1)
     x = np.cumsum(rng.normal(0, 1, 3000))
     # Calibration is exposed as RETURN VALUES (no stored _calib state):
-    # radius, med_dist, median_s_in_r (median in-radius count, calib rows).
+    # radius, med_dist, median_s_in_r (median in-radius count, calib rows),
+    # max_s_in_r.
     d = RAFA(slidingWindow=W, n_neighbors=k, calib_samples=n_calib)
     Z, _ = d._make_windows(x)
-    radius, med_dist, median_s_in_r = d._calibrate_pooled([Z])
+    radius, med_dist, median_s_in_r, _ = d._calibrate_pooled([Z])
     assert radius > 0.0 and np.isfinite(radius)
     assert np.isfinite(med_dist) and med_dist >= 0.0
     assert np.isfinite(median_s_in_r) and median_s_in_r > 0.0
@@ -226,7 +227,7 @@ def test_scoring_matches_brute_force():
     # count over the calibration rows (the scoring baseline).
     proto = RAFA(slidingWindow=W, n_neighbors=k, calib_samples=300)
     Z, _ = proto._make_windows(x)
-    radius, _, median_s_in_r = proto._calibrate_pooled([Z])
+    radius, _, median_s_in_r, _ = proto._calibrate_pooled([Z])
     d = RAFA(slidingWindow=W, n_neighbors=k, calib_samples=300, use_knn_distance=False).fit(x)
     expected = _brute_window_scores(x, W, k, radius, median_s_in_r)
     # Fold window scores onto the timeline exactly as RAFA.fit does:

@@ -448,21 +448,15 @@ class RAFA(BaseDetector):
             raise RuntimeError("fit_dataset() must be called before inference().")
         s_in_r, med_dist = self._score_windows(
             np.asarray(Z, dtype=np.float64), self._radius, np.asarray(ids))
-        c = 1.0
-        eps = 1e-9
-        dens_den = self._max_s_in_r - self._median_s_in_r
-        if dens_den < eps:
-            dens_score = np.zeros_like(s_in_r)
+        avg = self._median_s_in_r
+        if avg < 1e-12:
+            dens_score = np.ones_like(s_in_r)
         else:
-            dens_score = (c / dens_den ** 3) * (self._median_s_in_r - s_in_r) ** 3
-        dens_score = np.maximum(dens_score, 0.0)
-        dist_den = self._radius - self._calib_med
-        if abs(dist_den) < eps:
-            dist_score = np.zeros_like(med_dist)
-        else:
-            dist_score = (c / dist_den ** 3) * (med_dist - self._calib_med) ** 3
-            dist_score = np.where(np.isfinite(dist_score), dist_score, 0.0)
-        dist_score = np.maximum(dist_score, 0.0)
+            dens_score = np.maximum(1.0 - s_in_r / avg, 0.0)
+        dens_score = np.where(np.isfinite(dens_score), dens_score, 1.0)
+        # kNN-distance score: relative median-distance inflation, clipped to [0, 1].
+        dist_score = np.clip(med_dist / self._calib_med - 1.0, 0.0, 1.0)
+        dist_score = np.where(np.isfinite(dist_score), dist_score, 1.0)
         parts = [p for p, on in ((dens_score, self.use_density),
                                  (dist_score, self.use_knn_distance)) if on]
         return np.mean(parts, axis=0)
