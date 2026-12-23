@@ -1,4 +1,5 @@
 import math
+import os
 
 import numpy as np
 from sklearn.preprocessing import MinMaxScaler
@@ -6,7 +7,7 @@ from sklearn.preprocessing import MinMaxScaler
 from .utils.slidingWindows import find_length_rank
 
 Unsupervise_AD_Pool = ['FFT', 'SR', 'NORMA', 'Series2Graph', 'Sub_IForest', 'IForest', 'LOF', 'Sub_LOF', 'POLY', 'MatrixProfile', 'Sub_PCA', 'PCA', 'HBOS',
-                        'Sub_HBOS', 'KNN', 'Sub_KNN','KMeansAD', 'KMeansAD_U', 'KShapeAD', 'COPOD', 'CBLOF', 'COF', 'EIF', 'RobustPCA', 'MMPAD', 'Lag_Llama', 'TimesFM', 'Chronos', 'MOMENT_ZS', 'TSPulse_ZS', 'Time_RCD', 'HSF_U', 'HSF_Causal']
+                        'Sub_HBOS', 'KNN', 'Sub_KNN','KMeansAD', 'KMeansAD_U', 'KShapeAD', 'COPOD', 'CBLOF', 'COF', 'EIF', 'RobustPCA', 'MMPAD', 'Lag_Llama', 'TimesFM', 'Chronos', 'MOMENT_ZS', 'TSPulse_ZS', 'Time_RCD', 'HSF_U', 'HSF_Causal', 'RAFA_densityonly', 'RAFA_distanceonly', 'RAFA_both']
 Semisupervise_AD_Pool = ['Left_STAMPi', 'SAND', 'MCD', 'Sub_MCD', 'OCSVM', 'Sub_OCSVM', 'AutoEncoder', 'CNN', 'LSTMAD', 'TranAD', 'USAD', 'OmniAnomaly', 'PatchTST',
                         'AnomalyTransformer', 'TimesNet', 'FITS', 'Donut', 'OFA', 'MOMENT_FT', 'M2N2', 'TSPulse_FT', 'xLSTMAD', 'CHARM', 'StreamVAE', 'HSF', 'PaAno_PAI', 'SHADE', 'TimeRCD_MAFT', 'AxonAD', 'VERITY_AD', 'Syntropic']
 
@@ -217,6 +218,75 @@ def run_KNN(data, slidingWindow=1, n_neighbors=10, method='largest', n_jobs=1):
     clf.fit(data)
     score = clf.decision_scores_
     return score.ravel()
+
+def run_RAFA_densityonly(data, slidingWindow=100, n_neighbors=100,
+                    radius_percentile=0.15, calib_samples=1000,
+                    margin=20, k_min=200, chunk_size=None, step=25, n_jobs=1, contamination=0.1,
+                    use_density=True, use_knn_distance=False,
+                    debug_csv=None, debug_label=''):
+    """RAFA (raw windows, w=100, P15 radius) with DENSITY score only by default:
+    score = ReLU(1 - count_in_radius / median_count_in_radius).
+    use_density / use_knn_distance may be overridden via HP_list."""
+    from .models.RAFA import RAFA
+    clf = RAFA(slidingWindow=slidingWindow, n_neighbors=n_neighbors,
+                 radius_percentile=radius_percentile,
+                 calib_samples=calib_samples, margin=margin, k_min=k_min,
+                 chunk_size=chunk_size,
+                 step=step, n_jobs=n_jobs, contamination=contamination,
+                 use_density=use_density, use_knn_distance=use_knn_distance,
+                 debug_csv=debug_csv)
+    clf.debug_label = debug_label
+    try:
+        clf.fit(data)
+        return clf.decision_scores_.ravel()
+    finally:
+        clf.close()
+
+def run_RAFA_distanceonly(data, slidingWindow=100, n_neighbors=100,
+                    radius_percentile=0.15, calib_samples=1000,
+                    margin=20, k_min=200, chunk_size=None, step=25, n_jobs=1, contamination=0.1,
+                    use_density=False, use_knn_distance=True,
+                    debug_csv=None, debug_label=''):
+    """RAFA (raw windows, w=100, P15 radius) with kNN-DISTANCE score only by default:
+    score = ReLU(median in-radius distance / median calibration in-radius
+    distance - 1). use_density / use_knn_distance may be overridden via HP_list."""
+    from .models.RAFA import RAFA
+    clf = RAFA(slidingWindow=slidingWindow, n_neighbors=n_neighbors,
+                 radius_percentile=radius_percentile,
+                 calib_samples=calib_samples, margin=margin, k_min=k_min,
+                 chunk_size=chunk_size,
+                 step=step, n_jobs=n_jobs, contamination=contamination,
+                 use_density=use_density, use_knn_distance=use_knn_distance,
+                 debug_csv=debug_csv)
+    clf.debug_label = debug_label
+    try:
+        clf.fit(data)
+        return clf.decision_scores_.ravel()
+    finally:
+        clf.close()
+
+def run_RAFA_both(data, slidingWindow=100, n_neighbors=100,
+                    radius_percentile=0.15, calib_samples=1000,
+                    margin=20, k_min=200, chunk_size=None, step=25, n_jobs=1, contamination=0.1,
+                    use_density=True, use_knn_distance=True,
+                    debug_csv=None, debug_label=''):
+    """RAFA (raw windows, w=100, P15 radius) with BOTH scores enabled by default:
+    final score = mean(density, knn-distance).
+    use_density / use_knn_distance may be overridden via HP_list."""
+    from .models.RAFA import RAFA
+    clf = RAFA(slidingWindow=slidingWindow, n_neighbors=n_neighbors,
+                 radius_percentile=radius_percentile,
+                 calib_samples=calib_samples, margin=margin, k_min=k_min,
+                 chunk_size=chunk_size,
+                 step=step, n_jobs=n_jobs, contamination=contamination,
+                 use_density=use_density, use_knn_distance=use_knn_distance,
+                 debug_csv=debug_csv)
+    clf.debug_label = debug_label
+    try:
+        clf.fit(data)
+        return clf.decision_scores_.ravel()
+    finally:
+        clf.close()
 
 def run_KMeansAD(data, n_clusters=20, window_size=20, n_jobs=1):
     from .models.KMeansAD import KMeansAD

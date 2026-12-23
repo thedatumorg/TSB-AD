@@ -65,10 +65,13 @@ if __name__ == '__main__':
 
         start_time = time.time()
 
+        hp_file = dict(Optimal_Det_HP)
+        if hp_file.get('debug_csv'):
+            hp_file['debug_label'] = filename.split('.')[0]
         if args.AD_Name in Semisupervise_AD_Pool:
-            output = run_Semisupervise_AD(args.AD_Name, data_train, data, **Optimal_Det_HP)
+            output = run_Semisupervise_AD(args.AD_Name, data_train, data, **hp_file)
         elif args.AD_Name in Unsupervise_AD_Pool:
-            output = run_Unsupervise_AD(args.AD_Name, data, **Optimal_Det_HP)
+            output = run_Unsupervise_AD(args.AD_Name, data, **hp_file)
         else:
             raise Exception(f"{args.AD_Name} is not defined")
 
@@ -87,14 +90,16 @@ if __name__ == '__main__':
                 evaluation_result = get_metrics(output, label, slidingWindow=slidingWindow)
                 print('evaluation_result: ', evaluation_result)
                 list_w = list(evaluation_result.values())
-            except:
+            except Exception as exc:
+                print(f'get_metrics failed at {filename}: {exc!r}')
+                evaluation_result = {}
                 list_w = [0]*9
             list_w.insert(0, run_time)
             list_w.insert(0, filename)
             write_csv.append(list_w)
 
             ## Temp Save
-            col_w = list(evaluation_result.keys())
+            col_w = ['AUC-PR','AUC-ROC','VUS-PR','VUS-ROC','Standard-F1','PA-F1','Event-based-F1','R-based-F1','Affiliation-F']
             col_w.insert(0, 'Time')
             col_w.insert(0, 'file')
             w_csv = pd.DataFrame(write_csv, columns=col_w)

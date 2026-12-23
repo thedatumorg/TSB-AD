@@ -142,7 +142,10 @@ Optimal_Multi_algo_HP_dict = {
     'StreamVAE': {'win_size': 100, 'latent_dim': 64, 'batch_size': 128, 'epochs': 50, 'patience': 10, 'lr': 1e-3, 'validation_size': 0.2, 'target_kl': 100.0, 'event_l1_weight': 1e-3},
     'PaAno_PAI': {'score_recipe': 'a28', 'train_zscore': False, 'patch_size': 64, 'stride': 1, 'num_iters': 200, 'batch_size': 512, 'embed_batch_size': 512, 'distance_batch_size': 512, 'lr': 1e-4, 'seed': 2021, 'calib_seed': 42, 'calib_frac': 0.20, 'bank_seed': 42, 'pretext_step': 64, 'num_rand_patches': 5, 'temperature': 1.0, 'alpha': 10.0, 'ema_weight': 0.5, 'triplet_margin': 0.5, 'positive_radius': 2, 'embed_dim': 64, 'projection_dim': 256, 'use_revin': True, 'use_teacher': True, 'bank_k': 1024, 'top_k': 3, 'mag_weight_unit_eu': 0.667, 't2_weight_unit_eu': 0.2, 't2_window': 32, 'device': 'auto'},
     'SHADE': {'base_url': 'https://shade.avara-ai.com', 'split': 'eval', 'prefix_precision_guard': True, 'prefix_precision_guard_min_length': 50000, 'prefix_precision_guard_anchors': 1},
-    'AxonAD': {'win_size': 100, 'd_model': 128, 'num_heads': 8, 'lr': 0.0005, 'kl_tail_k': 10, 'forecast_steps': 1}
+    'AxonAD': {'win_size': 100, 'd_model': 128, 'num_heads': 8, 'lr': 0.0005, 'kl_tail_k': 10, 'forecast_steps': 1},
+    'RAFA_densityonly': {'slidingWindow': 100, 'n_neighbors': 100, 'radius_percentile': 0.4, 'calib_samples': 1000, 'margin': 20, 'step': 25, 'n_jobs': 1, 'use_density': True, 'use_knn_distance': False},
+    'RAFA_distanceonly': {'slidingWindow': 100, 'n_neighbors': 100, 'radius_percentile': 0.4, 'calib_samples': 1000, 'margin': 20, 'step': 25, 'n_jobs': 1, 'use_density': False, 'use_knn_distance': True},
+    'RAFA_both': {'slidingWindow': 100, 'n_neighbors': 100, 'radius_percentile': 0.4, 'calib_samples': 1000, 'margin': 20, 'step': 25, 'n_jobs': 1, 'use_density': True, 'use_knn_distance': True},
 }
 
 
@@ -287,6 +290,9 @@ Uni_algo_HP_dict = {
     'PaAno_PAI': {
         'patch_size': [32, 64, 128],
     },
+    'RAFA_densityonly': {'slidingWindow': 100, 'n_neighbors': 100, 'radius_percentile': 0.4, 'calib_samples': 1000, 'margin': 20, 'step': 25, 'n_jobs': 1, 'use_density': True, 'use_knn_distance': False},
+    'RAFA_distanceonly': {'slidingWindow': 100, 'n_neighbors': 100, 'radius_percentile': 0.4, 'calib_samples': 1000, 'margin': 20, 'step': 25, 'n_jobs': 1, 'use_density': False, 'use_knn_distance': True},
+    'RAFA_both': {'slidingWindow': 100, 'n_neighbors': 100, 'radius_percentile': 0.4, 'calib_samples': 1000, 'margin': 20, 'step': 25, 'n_jobs': 1, 'use_density': True, 'use_knn_distance': True},
 }
 
 Optimal_Uni_algo_HP_dict = {
@@ -304,7 +310,8 @@ Optimal_Uni_algo_HP_dict = {
     'Sub_HBOS': {'periodicity': 1, 'n_bins': 10},
     'Sub_OCSVM': {'periodicity': 2, 'kernel': 'rbf'},        
     'Sub_MCD': {'periodicity': 3, 'support_fraction': None},
-    'Sub_KNN': {'periodicity': 2, 'n_neighbors': 50}, 
+    'Sub_KNN': {'periodicity': 2, 'n_neighbors': 50},
+    'KNN': {'n_neighbors': 50, 'method': 'mean'},
     'KMeansAD_U': {'periodicity': 2, 'n_clusters': 10},
     'KShapeAD': {'periodicity': 1},
     'FFT': {},
@@ -346,4 +353,7 @@ Optimal_Uni_algo_HP_dict = {
     'SHADE': {'base_url': 'https://shade.avara-ai.com', 'split': 'eval', 'prefix_precision_guard': True, 'prefix_precision_guard_min_length': 50000, 'prefix_precision_guard_anchors': 1},
     'AxonAD': {'win_size': 100, 'd_model': 128, 'num_heads': 8, 'lr': 0.0005, 'kl_tail_k': 10, 'forecast_steps': 1},
     'VERITY_AD': {},
+    'RAFA_densityonly': {'slidingWindow': 100, 'n_neighbors': 100, 'radius_percentile': 0.4, 'calib_samples': 1000, 'margin': 20, 'k_min': 200, 'step': 25, 'n_jobs': 1, 'use_density': True, 'use_knn_distance': False, 'debug_csv': '../RAFA_densityonly_debug.csv', 'debug_label': 'RAFA_densityonly'},
+    'RAFA_distanceonly': {'slidingWindow': 100, 'n_neighbors': 100, 'radius_percentile': 0.4, 'calib_samples': 1000, 'margin': 20, 'k_min': 200, 'step': 25, 'n_jobs': 1, 'use_density': False, 'use_knn_distance': True, 'debug_csv': '../RAFA_distanceonly_debug.csv', 'debug_label': 'RAFA_distanceonly'},
+    'RAFA_both': {'slidingWindow': 100, 'n_neighbors': 100, 'radius_percentile': 0.4, 'calib_samples': 1000, 'margin': 20, 'k_min': 200, 'step': 25, 'n_jobs': 1, 'use_density': True, 'use_knn_distance': True, 'debug_csv': '../RAFA_both_debug.csv', 'debug_label': 'RAFA_both'},
 }
