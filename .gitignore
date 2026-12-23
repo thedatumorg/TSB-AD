@@ -12,36 +12,4 @@ TSB_AD/main_M.py
 benchmark_exp/thresh/
 dist/
 
-# environment & downloaded data (never commit)
-.venv/
-Datasets/TSB-AD-U/
-Datasets/TSB-AD-M/
-*.zip
-
-# experiment artifacts (keep the small metrics CSVs, drop scores/logs)
-benchmark_exp/eval/score/
-eval_results/scores/
-benchmark_exp/eval/db/
-vectorDatabase/
-eval_results_v2/
-eval_results_v3/
-*.log
-# agent status (never commit)
-status.md
-
-# local-only docs/results
-experiments.md
-REVIEW_RAFA.md
-eval_results/metrics/RAFA_per_file.csv
-
-# local helper scripts, not for sharing
-scratch/
-benchmark_exp/scratch/
-
-# RAFA debug instrumentation dumps (local only)
-RAFA_*_debug.csv
-
-# agent rules (local, never commit)
 .clinerules
-
-benchmark_exp/eval/
