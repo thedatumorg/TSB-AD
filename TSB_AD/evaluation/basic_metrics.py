@@ -119,7 +119,7 @@ class basic_metricor():
             if actual[i] and predict[i] and not anomaly_state:
                     anomaly_state = True
                     anomaly_count += 1
-                    for j in range(i, 0, -1):
+                    for j in range(i, -1, -1):
                         if not actual[j]:
                             break
                         else:
@@ -323,7 +323,7 @@ class basic_metricor():
             label_prev = label
 
         if label_prev == outlier:
-            event_end = tim - 1
+            event_end = tim
             events[event] = (event_start, event_end)
         return events
 
