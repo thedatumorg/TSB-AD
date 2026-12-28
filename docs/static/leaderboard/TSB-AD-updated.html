@@ -71,11 +71,13 @@
     }
     td:first-child, th:first-child {
       text-align: left;
-      width: 30%;
+      width: 20%;
     }
-    th:nth-child(2), th:nth-child(3) { width: 10%; }
-    th:nth-child(4) { width: 17%; }
-    th:nth-child(5), th:nth-child(6), th:nth-child(7) { width: 11%; }
+    th:nth-child(2), th:nth-child(3) { width: 8%; }
+    th:nth-child(4) { width: 14%; }
+    /* the five flag columns: Pretrained, Open Weights, Online, Train Split, Code */
+    th:nth-child(n+5) { width: 10%; }
+    th:nth-child(n+5), td:nth-child(n+5) { padding-left: 6px; padding-right: 6px; }
     td:not(:first-child) {
       text-align: center;
     }
@@ -108,7 +110,7 @@
       overflow-x: auto;
     }
     .table-wrap table {
-      min-width: 920px;
+      min-width: 1000px;
     }
     td[title] {
       text-decoration: underline dotted var(--border-strong);
