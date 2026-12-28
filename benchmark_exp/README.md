@@ -62,3 +62,14 @@ python benchmark_exp/Run_Detector_M.py --AD_Name SRSA --dataset_dir Datasets/TSB
 Use a fresh score directory for a full run. The upstream runner skips existing score files. The detector downloads the [pinned inference weights](https://huggingface.co/ayumurephael/SRSA-256-step16000/resolve/ae5837d89e66a0e1d1acc34e2209f7302ab606cf/srsa-256-step16000.pt) on first use and verifies SHA-256 `7349e86b9149233ec79e866035c85e32c636153a00181fe5634f934fb174f7aa`. To use a local copy, set `TSB_AD_SRSA_WEIGHTS` to its path. The reference evaluation used NVIDIA A100 GPUs with BF16 matrix products and FP32 residual states. CPU inference uses FP32.
 
 The [180 per-file results](leaderboard_results/Multi_SRSA.csv) cover 19,588,816 scored timestamps. The file-macro mean VUS-PR is **0.47313211 (47.3132%)**.
+
+### Evaluate BMPI-AD on TSB-AD-U
+
+BMPI-AD is a non-neural, CPU-only semi-supervised detector with one frozen configuration (no hyper-parameters, `'BMPI_AD': {}`). It combines point, shape (MiniBatchKMeans), nearest-neighbour and silence channels, maps them to one scale with a BMPI-type joint normalisation, fuses them with scale-stability gates, and adds two operators that keep strong single-channel evidence: Adaptive Tail Protection and BMPI Signal Rescue. It uses the anomaly-free training prefix as reference and never sees labels. Dependencies: numpy, pandas, scipy, scikit-learn.
+
+```bash
+python benchmark_exp/Run_Detector_U.py --AD_Name BMPI_AD
+```
+
+The [350 per-file results](leaderboard_results/Uni_BMPI_AD.csv) on TSB-AD-U-Eva give a file-macro mean VUS-PR of **0.7150**. Method, protocol and an out-of-benchmark test on TAB: preprint [doi:10.5281/zenodo.25719536](https://doi.org/10.5281/zenodo.25719536); code: [github.com/ParfenovichDmitry/BMPI-AD](https://github.com/ParfenovichDmitry/BMPI-AD) (Apache-2.0).
+

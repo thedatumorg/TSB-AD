@@ -303,6 +303,7 @@ Uni_algo_HP_dict = {
         'patch_size': [32, 64, 128],
     },
     'MSGeomAD': {},
+    'BMPI_AD': {},
 }
 
 Optimal_Uni_algo_HP_dict = {
