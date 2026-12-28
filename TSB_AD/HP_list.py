@@ -388,3 +388,5 @@ Multi_algo_HP_dict['VETime'] = {
 Optimal_Multi_algo_HP_dict['VETime'] = {
     'variant': 'M', 'win_size': 5000, 'max_tokens': 2048,
 }
+
+Optimal_Uni_algo_HP_dict['GoiaTSAnomalies'] = {}
