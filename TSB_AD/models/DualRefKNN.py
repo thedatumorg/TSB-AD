@@ -17,11 +17,17 @@ neighbouring steps and its distance from the median of the 7 points around it. E
 divided by its scale, reduced by 1 and cut at 0 and 10. The scale is the largest of its 99th percentile over
 the series, its 5th largest value in the prefix and a tenth of the robust range of the series.
 
-On several channels two views are summed, each standardised over the series. One is the five window statistics
+On several channels the views are summed, each standardised over the series. One is the five window statistics
 of all channels together, every channel first standardised over the whole series. The other is the mean of the
 per-channel curves over the continuous channels (more than 2 distinct values), with the four curves of one
 channel if there are at most 3 of them and else the two against the prefix. Without a continuous channel every
 channel that changes is scored against the prefix and the mean is over all channels.
+
+With at least two continuous channels there is a third view, the level view. Each continuous channel gets one more
+curve, the level of the window (its maximum, minimum and mean) against the prefix, standardised over the series.
+These curves are merged over the channels by the power mean of order 2 of their positive parts, so that a channel
+that leaves its usual range counts for more than in a plain mean and one odd channel among many counts for less
+than in a maximum. A series with one continuous channel is scored without this view.
 
 Before that, on several channels, a switch that carries noise is set back to its two values. A channel counts as
 such if its values lie in two intervals, each no wider than a tenth of its range, and what is left after taking
@@ -54,6 +60,12 @@ POINT = dict(kinds=('lin', 'spike', 'hampel3'), g=4.0, alpha=0.01, cap=10.0, flo
 # most FEW continuous columns their curves use the four blocks of one channel.
 KCAT = 2
 FEW = 3
+# The level view of several channels: the level description of every continuous channel against the prefix, merged
+# over the channels by the power mean of order LEVEL_ORDER of the positive parts. It enters from LEVEL_MIN continuous
+# channels on.
+LEVEL_BLOCKS = (('level', False),)
+LEVEL_MIN = 2
+LEVEL_ORDER = 2.0
 # The step that sets a noisy switch back to its two values (several channels only). A channel has two levels if its
 # values lie in two intervals of at most `width` times its range. It is set back if it has at most two distinct
 # values, or if the remainder inside the levels looks like independent noise: more distinct values than `share`
@@ -105,6 +117,11 @@ def feat_dstat(x, w):
 def feat_stats8(x, w):
     """The five window statistics and the three difference statistics as one description."""
     return torch.cat([feat_stats5(x, w), feat_dstat(x, w)], 1)
+
+
+def feat_level(x, w):
+    """The level of the window: its maximum, minimum and mean."""
+    return feat_stats5(x, w)[:, 2:5]
 
 
 def _chunks(x, w, size):
@@ -190,6 +207,8 @@ def block_curve(x, tr, kind, ref_all, p, k, cap, shape_len):
     for w in fit_scales(scale_list(p), tr_fit, n, k):
         if kind == 'shape':
             f = feat_shape(x, w, shape_len)
+        elif kind == 'level':
+            f = feat_level(x, w)
         else:
             f = feat_stats8(x, w)
         if f is None:
@@ -379,8 +398,15 @@ def _channel(x, tr, blocks, p, k, cap, shape_len, device):
     return torch.nan_to_num(s, nan=0.0, posinf=0.0, neginf=0.0).float().cpu().numpy()
 
 
+def power_mean(curves, order):
+    """The power mean of the positive parts of the curves, taken over the channels at every time step."""
+    c = np.clip(np.asarray(curves, dtype=np.float64), 0.0, None)
+    return (c ** order).mean(0) ** (1.0 / order)
+
+
 def score_multi(data, tr, p, k, cap, shape_len, device):
-    """The pooled view of the standardised channels plus the mean of the per-channel curves, each standardised."""
+    """The pooled view of the standardised channels plus the mean of the per-channel curves, each standardised.
+    From LEVEL_MIN continuous channels on the level view is added."""
     n, d = data.shape
     nu = np.array([len(np.unique(data[:, c])) for c in range(d)])
     cont = np.where(nu > KCAT)[0]
@@ -395,6 +421,9 @@ def score_multi(data, tr, p, k, cap, shape_len, device):
                 rows[c] = _channel(data[:, c], tr, MULTI_BLOCKS, p, k, cap, shape_len, device)
         pc = rows.astype(np.float64).mean(0)
     s = _z(pv) + _z(pc)
+    if len(cont) >= LEVEL_MIN:
+        lv = np.stack([_channel(data[:, c], tr, LEVEL_BLOCKS, p, k, cap, shape_len, device) for c in cont])
+        s = s + _z(power_mean(lv, LEVEL_ORDER))
     return np.nan_to_num(s, nan=0.0, posinf=0.0, neginf=0.0)
 
 
