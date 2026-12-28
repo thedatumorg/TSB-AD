@@ -157,6 +157,7 @@ Optimal_Multi_algo_HP_dict = {
     'TopoVoid_02B_Acoustic': {},
     'PrismAD': {},
     'NeuroPrism': {'seed': 2024},
+    'CISE': {},
 }
 
 
@@ -374,6 +375,7 @@ Optimal_Uni_algo_HP_dict = {
     'PrismAD': {},
     'NeuroPrism': {'seed': 2024},
     'MSGeomAD': {'weights': (2.0, 1.4, 0.6, 1.0, 0.5), 'clip_bounds': (-5.0, 20.0), 'top2_mix': 0.25},
+    'CISE': {},
 }
 
 Uni_algo_HP_dict['VETime'] = {
