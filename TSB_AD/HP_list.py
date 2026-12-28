@@ -375,6 +375,7 @@ Optimal_Uni_algo_HP_dict = {
     'PrismAD': {},
     'NeuroPrism': {'seed': 2024},
     'MSGeomAD': {'weights': (2.0, 1.4, 0.6, 1.0, 0.5), 'clip_bounds': (-5.0, 20.0), 'top2_mix': 0.25},
+    'BMPI_AD': {},
 }
 
 Uni_algo_HP_dict['VETime'] = {
