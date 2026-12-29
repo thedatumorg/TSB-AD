@@ -1,5 +1,6 @@
 
 Multi_algo_HP_dict = {
+    'MR-TRACE(ZS)': {'device': ['auto']},
     'SRSA': {'window_size': [2048], 'step_size': [512]},
     'IForest': {
         'n_estimators': [25, 50, 100, 150, 200],
@@ -115,6 +116,7 @@ Multi_algo_HP_dict = {
 
 
 Optimal_Multi_algo_HP_dict = {
+    'MR-TRACE(ZS)': {'device': 'auto'},
     'DRkNN': {},
     'SRSA': {'window_size': 2048, 'step_size': 512},
     'IForest': {'n_estimators': 25, 'max_features': 0.8},
@@ -161,6 +163,7 @@ Optimal_Multi_algo_HP_dict = {
 
 
 Uni_algo_HP_dict = {
+    'MR-TRACE(ZS)': {'device': ['auto']},
     'SRSA': {'window_size': [2048], 'step_size': [512]},
     'Sub_IForest': {
         'periodicity': [1, 2, 3],
@@ -306,6 +309,7 @@ Uni_algo_HP_dict = {
 }
 
 Optimal_Uni_algo_HP_dict = {
+    'MR-TRACE(ZS)': {'device': 'auto'},
     "Anlu": {"window_size": 10000, "stride": 1500, "batch_size": 8, "reference_length": 10000},
     'SRSA': {'window_size': 2048, 'step_size': 512},
     'Sub_IForest': {'periodicity': 1, 'n_estimators': 150},
