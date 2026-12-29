@@ -29,22 +29,31 @@ class KMeansAD(BaseEstimator, OutlierMixin):
     def _custom_reverse_windowing(self, scores: np.ndarray) -> np.ndarray:
         print("Reversing window-based scores to point-based scores:")
         print(f"Before reverse-windowing: scores.shape={scores.shape}")
-        # compute begin and end indices of windows
-        begins = np.array([i * self.stride for i in range(scores.shape[0])])
-        ends = begins + self.window_size
+        # Windows covering point t start in (t - window_size, t]. Their
+        # scores form a contiguous slice, so two prefix lookups give its sum.
+        length = self.stride * (len(scores) - 1) + self.window_size
+        points = np.arange(length)
+        first = np.maximum((points - self.window_size) // self.stride + 1, 0)
+        stop = np.minimum(points // self.stride + 1, len(scores))
 
-        # prepare target array
-        unwindowed_length = self.stride * (scores.shape[0] - 1) + self.window_size + self.padding_length
-        mapped = np.full(unwindowed_length, fill_value=np.nan)
+        def window_totals(values):
+            prefix = np.empty(len(values) + 1, dtype=float)
+            prefix[0] = 0
+            np.cumsum(values, dtype=float, out=prefix[1:])
+            return prefix[stop] - prefix[first]
 
-        # only iterate over window intersections
-        indices = np.unique(np.r_[begins, ends])
-        for i, j in zip(indices[:-1], indices[1:]):
-            window_indices = np.flatnonzero((begins <= i) & (j-1 < ends))
-            # print(i, j, window_indices)
-            mapped[i:j] = np.nanmean(scores[window_indices])
-
-        # replace untouched indices with 0 (especially for the padding at the end)
+        valid = ~np.isnan(scores)
+        counts = window_totals(valid)
+        totals = window_totals(np.where(np.isfinite(scores), scores, 0.0))
+        # Keep infinities local to their windows, as with np.nanmean.
+        if np.isinf(scores).any():
+            positive = window_totals(np.isposinf(scores)) > 0
+            negative = window_totals(np.isneginf(scores)) > 0
+            totals[positive] = np.inf
+            totals[negative] = -np.inf
+            totals[positive & negative] = np.nan
+        mapped = np.zeros(length + self.padding_length)
+        np.divide(totals, counts, out=mapped[:length], where=counts > 0)
         np.nan_to_num(mapped, copy=False)
         print(f"After reverse-windowing: scores.shape={mapped.shape}")
         return mapped
