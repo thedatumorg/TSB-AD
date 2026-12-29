@@ -115,6 +115,7 @@ Multi_algo_HP_dict = {
 
 
 Optimal_Multi_algo_HP_dict = {
+    'PhaseSpan': {},
     'DRkNN': {},
     'SRSA': {'window_size': 2048, 'step_size': 512},
     'IForest': {'n_estimators': 25, 'max_features': 0.8},
