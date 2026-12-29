@@ -53,11 +53,11 @@ class StateLinear(nn.Linear):
 
 class MultiHeadAttention(nn.Module):
     """Eight heads for either the temporal stream or point-wise seed pooling."""
-    def __init__(self, dim, temporal=False):
+    def __init__(self, dim, temporal=False, *, key_bias=True):
         super().__init__()
         self.temporal = temporal
         self.q_proj = StateLinear(dim, dim)
-        self.k_proj = StateLinear(dim, dim)
+        self.k_proj = StateLinear(dim, dim, bias=key_bias)
         self.v_proj = StateLinear(dim, dim)
         self.out_proj = StateLinear(dim, dim)
 
@@ -482,7 +482,15 @@ class RoutedAttention(nn.Module):
         with torch.autocast(z.device.type, enabled=False):
             tau = .05 + F.softplus(self.theta)
             gamma = 1e-4 + F.softplus(self.xi)
-            score, gram, count = affinities(rq, rk, visible, tau, 1e-6, LME_TILES)
+            # Reductions in S and G are sensitive to batch geometry. Keep
+            # those reductions at B=1 while sharing projections, MM and readout.
+            if rq.shape[0] == 1:
+                score, gram, count = affinities(rq, rk, visible, tau, 1e-6, LME_TILES)
+            else:
+                groups = [affinities(rq[b:b+1], rk[b:b+1], visible[b:b+1], tau, 1e-6, LME_TILES)
+                          for b in range(rq.shape[0])]
+                score, gram, count = (torch.cat(parts, dim=0) for parts in zip(*groups))
+                del groups
             threshold = self.eta.tanh()[None, :, :, None, None]
             gain = F.relu(score - threshold).masked_fill(count == 0, 0.)
             return solve_mm(gain, gram, gamma[None, :, :, None, None])
@@ -511,22 +519,28 @@ class RoutedAttention(nn.Module):
 
 
 class DualStreamBlock(nn.Module):
-    def __init__(self):
+    def __init__(self, univariate=False):
         super().__init__()
         self.time_norm = nn.LayerNorm(256)
-        self.time_attention = MultiHeadAttention(256, temporal=True)
-        self.channel_norm = nn.LayerNorm(256)
-        self.channel_attention = RoutedAttention()
+        self.time_attention = MultiHeadAttention(256, temporal=True, key_bias=not univariate)
         self.t_ff_norm = nn.LayerNorm(256)
-        self.c_ff_norm = nn.LayerNorm(256, bias=False)
         self.t_ff = feed_forward(256)
-        self.c_ff = feed_forward(256, bias=False)
+        self.channel_attention = None
+        if not univariate:
+            self.channel_norm = nn.LayerNorm(256)
+            self.channel_attention = RoutedAttention()
+            self.c_ff_norm = nn.LayerNorm(256, bias=False)
+            self.c_ff = feed_forward(256, bias=False)
 
     def forward(self, temporal, relational, valid):
         time_input = self.time_norm(temporal).flatten(0, 1)
         ok = valid.flatten(0, 1)
         context = self.time_attention(time_input, time_input, ok, ok)
         a = masked_rows(temporal + context.reshape_as(temporal), valid)
+        if self.channel_attention is None:
+            # There is no legal donor. The zero-initialized relation stream
+            # stays zero because its normalization and FFN have no bias.
+            return masked_rows(a + self.t_ff(self.t_ff_norm(a)), valid), None
         evidence = self.channel_attention(self.channel_norm(a), relational, valid)
         b = masked_rows(relational + evidence, valid)
         temporal = masked_rows(a + self.t_ff(self.t_ff_norm(a)), valid)
@@ -534,18 +548,36 @@ class DualStreamBlock(nn.Module):
         return temporal, relational
 
 
-class SeedPool(nn.Module):
-    """Two learned queries pool the valid channels independently at each point."""
+class SingleValue(nn.Module):
+    """Only one valid key. Both seeds receive the same value before their residuals."""
     def __init__(self):
         super().__init__()
+        self.v_proj = StateLinear(512, 512)
+        self.out_proj = StateLinear(512, 512)
+
+    def forward(self, memory, valid):
+        v = self.v_proj(memory)
+        if bf16_autocast(memory):
+            # Match the original attention's rounding after the value bias.
+            v = v.bfloat16().float()
+        return masked_rows(self.out_proj(v), valid)
+
+
+class SeedPool(nn.Module):
+    """Two learned queries pool the valid channels independently at each point."""
+    def __init__(self, univariate=False):
+        super().__init__()
         self.seeds = nn.Parameter(torch.empty(2, 512))
-        self.q_norm = nn.LayerNorm(512)
+        self.q_norm = None if univariate else nn.LayerNorm(512)
         self.kv_norm = nn.LayerNorm(512)
         self.ff_norm = nn.LayerNorm(512)
-        self.attention = MultiHeadAttention(512)
+        self.attention = SingleValue() if univariate else MultiHeadAttention(512)
         self.ff = feed_forward(512)
 
     def forward(self, memory, valid):
+        if self.q_norm is None:
+            a = self.seeds[None] + self.attention(self.kv_norm(memory), valid)
+            return masked_rows(a + self.ff(self.ff_norm(a)), valid)
         seed = self.seeds.unsqueeze(0).expand(memory.shape[0], -1, -1)
         query_ok = valid.any(dim=-1, keepdim=True).expand(-1, seed.shape[1])
         a = seed + self.attention(self.q_norm(seed), self.kv_norm(memory), valid, query_ok)
@@ -667,14 +699,15 @@ class StreamGate(nn.Module):
 
 class Fusion(nn.Module):
     """Update the fine and middle streams together, then fuse all three into fine."""
-    def __init__(self):
+    def __init__(self, univariate=False):
         super().__init__()
+        streams = 1 if univariate else 2
         self.raw = nn.ParameterDict({str(d): nn.Parameter(torch.zeros(d, 1)) for d in SCALES[1:]})
         self.layers = nn.ModuleList()
         for stage, ds in enumerate((SCALES[:2], SCALES)):
             targets = ds if stage == 0 else (1,)
             self.layers.append(nn.ModuleDict({
-                str(d): nn.ModuleList(StreamGate(ds, d, 256) for _ in range(2)) for d in targets
+                str(d): nn.ModuleList(StreamGate(ds, d, 256) for _ in range(streams)) for d in targets
             }))
 
     def forward(self, features, masks, clocks, rows):
@@ -682,30 +715,31 @@ class Fusion(nn.Module):
         for layer in self.layers:
             updated = {}
             for key, gates in layer.items():
-                halves = [features[s].chunk(2, -1) for s in gates[0].scales]
+                streams = [features[s].chunk(len(gates), -1) for s in gates[0].scales]
                 result = []
                 for b, gate in enumerate(gates):
-                    vals, ok, g = gate([x[b] for x in halves], masks, plans)
+                    vals, ok, g = gate([x[b] for x in streams], masks, plans)
                     alpha = safe_weights(g.float(), ok, -1)
                     result.append(sum(v * a[..., None] for v, a in zip(vals, alpha.unbind(-1))))
-                updated[int(key)] = torch.cat(result, -1)
+                updated[int(key)] = _join(result, -1)
             features.update(updated)
         return features[1]
 
 
 class MRTrace(nn.Module):
     """MR-TRACE detection path for normalized, finite, regularly spaced windows."""
-    def __init__(self):
+    def __init__(self, univariate=False):
         super().__init__()
+        self.univariate = univariate
         self.tokenizer = CorrectedProjection(32, 256)
-        self.blocks = nn.ModuleList(DualStreamBlock() for _ in range(8))
+        self.blocks = nn.ModuleList(DualStreamBlock(univariate) for _ in range(8))
         self.t_final = nn.LayerNorm(256)
-        self.c_final = nn.LayerNorm(256, bias=False)
-        self.unpatch = StateLinear(512, 8 * 512)
-        self.point_pool = SeedPool()
+        self.c_final = None if univariate else nn.LayerNorm(256, bias=False)
+        self.unpatch = StateLinear(256 if univariate else 512, 8 * 512)
+        self.point_pool = SeedPool(univariate)
         self.point_compress = CorrectedProjection(1024, 512)
         self.point_score = nn.Sequential(nn.LayerNorm(512), StateLinear(512, 1))
-        self.atf = Fusion()
+        self.atf = Fusion(univariate)
 
     def _encode(self, x, seen, clock, rows, d):
         if d == 1:
@@ -725,14 +759,17 @@ class MRTrace(nn.Module):
         feats = self.tokenizer(u)
         pos = patch_positions(F.pad(t, (0, pad)), rp, 8, feats.shape[-1])
         temporal = (feats + pos[:, None].float()).masked_fill(~valid[..., None], 0.)
-        relational = torch.zeros_like(temporal)
+        relational = None if self.univariate else torch.zeros_like(temporal)
         for block in self.blocks:
             temporal, relational = block(temporal, relational, valid)
-        h = torch.cat((self.t_final(temporal), self.c_final(relational)), dim=-1)
+        h = self.t_final(temporal)
+        if self.c_final is not None:
+            h = torch.cat((h, self.c_final(relational)), dim=-1)
         return masked_rows(h, valid), valid, obs
 
     def _decode(self, h, observed):
-        b, n, p, d = h.shape
+        b, n, p, _ = h.shape
+        d = 512  # The point decoder's output width is unchanged for a single sensor.
         features = self.unpatch(h).reshape(b, n, p * 8, d).transpose(1, 2).reshape(-1, n, d)
         visible = observed.transpose(1, 2).reshape(-1, n)
         seeds = self.point_pool(features, visible)
@@ -743,6 +780,8 @@ class MRTrace(nn.Module):
 
     def forward(self, values):
         b, t, n = values.shape
+        if self.univariate and n != 1:
+            raise ValueError("Univariate MR-TRACE requires exactly one channel")
         x = values.transpose(1, 2)
         seen = torch.ones_like(x, dtype=torch.bool)
         clock = torch.arange(t, dtype=torch.float64, device=x.device).expand(b, -1)
@@ -758,13 +797,21 @@ class MRTrace(nn.Module):
         return torch.cat(scores, dim=1)[:, :t]
 
 
-def build_model(state_dict):
-    """Load every detection tensor strictly. Omit only known training/localization heads."""
+def build_model(state_dict, univariate=False):
+    """Build the frozen full or single-sensor detector from the same 19k checkpoint."""
     omitted = ("mask_embedding", "reconstructor.", "evidence_compress.", "root_score.",
                "gru_norm.", "gru_cell.", "acer_")
     weights = {k: v for k, v in state_dict.items() if not k.startswith(omitted)}
     with torch.random.fork_rng(devices=[]):
-        model = MRTrace()
+        model = MRTrace(univariate)
+    if univariate:
+        # Take only the physically present temporal, pooling and score tensors.
+        # load_state_dict copies the slice into compact storage, releasing the
+        # original 512-column storage once the caller drops its state dictionary.
+        keep = model.state_dict()
+        weights = {k: v for k, v in weights.items() if k in keep}
+        if "unpatch.weight" in weights and weights["unpatch.weight"].shape == (4096, 512):
+            weights["unpatch.weight"] = weights["unpatch.weight"][:, :256]
     model.load_state_dict(weights, strict=True)
     return model.requires_grad_(False).eval()
 
