@@ -29,29 +29,29 @@ class KMeansAD(BaseEstimator, OutlierMixin):
     def _custom_reverse_windowing(self, scores: np.ndarray) -> np.ndarray:
         print("Reversing window-based scores to point-based scores:")
         print(f"Before reverse-windowing: scores.shape={scores.shape}")
-        # Windows covering point t start in (t - window_size, t]. Their
-        # scores form a contiguous slice, so two prefix lookups give its sum.
+        # Windows covering point t start in (t - window_size, t].
         length = self.stride * (len(scores) - 1) + self.window_size
         points = np.arange(length)
         first = np.maximum((points - self.window_size) // self.stride + 1, 0)
         stop = np.minimum(points // self.stride + 1, len(scores))
 
-        def window_totals(values):
-            prefix = np.empty(len(values) + 1, dtype=float)
-            prefix[0] = 0
-            np.cumsum(values, dtype=float, out=prefix[1:])
-            return prefix[stop] - prefix[first]
+        # With at most b overlapping windows, an interior slice has size
+        # b or b-1. It is a suffix of one block, a prefix of the next, or
+        # both. At the edges the slice is truncated at the first/last score.
+        # This avoids subtracting large cumulative sums after an outlier.
+        b = (self.window_size + self.stride - 1) // self.stride
+        b = max(1, min(b, len(scores)))
+        blocks = np.pad(scores, (0, -len(scores) % b)).reshape(-1, b)
+        suffix_needed = first % b != 0
+        prefix_needed = ~suffix_needed | (first // b != (stop - 1) // b)
+        with np.errstate(invalid="ignore"):
+            prefix = np.nancumsum(blocks, axis=1, dtype=float).ravel()
+            suffix = np.nancumsum(blocks[:, ::-1], axis=1, dtype=float)[:, ::-1].ravel()
+            totals = np.where(prefix_needed, prefix[stop - 1], 0.)
+            totals[suffix_needed] += suffix[first[suffix_needed]]
 
-        valid = ~np.isnan(scores)
-        counts = window_totals(valid)
-        totals = window_totals(np.where(np.isfinite(scores), scores, 0.0))
-        # Keep infinities local to their windows, as with np.nanmean.
-        if np.isinf(scores).any():
-            positive = window_totals(np.isposinf(scores)) > 0
-            negative = window_totals(np.isneginf(scores)) > 0
-            totals[positive] = np.inf
-            totals[negative] = -np.inf
-            totals[positive & negative] = np.nan
+        valid = np.concatenate(([0], np.cumsum(~np.isnan(scores))))
+        counts = valid[stop] - valid[first]
         mapped = np.zeros(length + self.padding_length)
         np.divide(totals, counts, out=mapped[:length], where=counts > 0)
         np.nan_to_num(mapped, copy=False)
