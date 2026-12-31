@@ -1,5 +1,6 @@
 
 Multi_algo_HP_dict = {
+    'BMPI_AD': {},
     'SRSA': {'window_size': [2048], 'step_size': [512]},
     'IForest': {
         'n_estimators': [25, 50, 100, 150, 200],
@@ -115,6 +116,7 @@ Multi_algo_HP_dict = {
 
 
 Optimal_Multi_algo_HP_dict = {
+    'BMPI_AD': {},
     'DRkNN': {},
     'SRSA': {'window_size': 2048, 'step_size': 512},
     'IForest': {'n_estimators': 25, 'max_features': 0.8},
@@ -303,6 +305,7 @@ Uni_algo_HP_dict = {
         'patch_size': [32, 64, 128],
     },
     'MSGeomAD': {},
+    'BMPI_AD': {},
 }
 
 Optimal_Uni_algo_HP_dict = {
@@ -374,6 +377,7 @@ Optimal_Uni_algo_HP_dict = {
     'PrismAD': {},
     'NeuroPrism': {'seed': 2024},
     'MSGeomAD': {'weights': (2.0, 1.4, 0.6, 1.0, 0.5), 'clip_bounds': (-5.0, 20.0), 'top2_mix': 0.25},
+    'BMPI_AD': {},
 }
 
 Uni_algo_HP_dict['VETime'] = {
