@@ -239,6 +239,37 @@ class BMPI_AD(BaseDetector):
         self.decision_scores_ = s
         return s
 
-def run_BMPI_AD_Semisupervised(data_train, data_test, period=None):
+def _run_BMPI_AD_univariate(data_train, data_test, period=None):
     clf = BMPI_AD(period=period); clf.fit(data_train)
     return clf.decision_function(data_test).ravel()
+
+
+# ---------------------------------------------------------------- multivariate (BMPI-AD-M v1)
+# The frozen univariate BMPI-AD is run on the continuous channels and the channel scores are merged at every step:
+#   a channel takes part if it is not constant; it is continuous if it takes more than 2 distinct values over the series
+#   (channels with at most 2 values are switches and are left out); merge = mean of the scores with 1-3 continuous
+#   channels, mean of the 3 highest scores at each step with more; with no continuous channel, mean over all channels.
+# On a univariate series this is exactly the univariate score (the TSB-AD-U submission is unchanged).
+KCAT, TOPK = 2, 3
+
+
+def _run_BMPI_AD_multivariate(data_train, data_test, period=None):
+    X = np.asarray(data_test, float); tr = len(data_train)
+    def one(j):
+        s = np.asarray(_run_BMPI_AD_univariate(X[:tr, j:j + 1], X[:, j:j + 1], period), float).ravel()
+        return np.nan_to_num(s, nan=0.0, posinf=0.0, neginf=0.0)
+    nz = [j for j in range(X.shape[1]) if np.nanstd(X[:, j]) > 0]
+    if not nz:
+        return np.zeros(len(X))
+    cont = [j for j in nz if len(np.unique(X[:, j])) > KCAT]
+    if not cont:
+        return np.vstack([one(j) for j in nz]).mean(0)
+    S = np.vstack([one(j) for j in cont])
+    return S.mean(0) if len(cont) <= TOPK else np.sort(S, 0)[-TOPK:].mean(0)
+
+
+def run_BMPI_AD_Semisupervised(data_train, data_test, period=None):
+    X = np.asarray(data_test)
+    if X.ndim == 2 and X.shape[1] > 1:
+        return _run_BMPI_AD_multivariate(data_train, data_test, period)
+    return _run_BMPI_AD_univariate(data_train, data_test, period)
