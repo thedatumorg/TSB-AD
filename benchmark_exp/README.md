@@ -73,3 +73,12 @@ python benchmark_exp/Run_Detector_U.py --AD_Name BMPI_AD
 
 The [350 per-file results](leaderboard_results/Uni_BMPI_AD.csv) on TSB-AD-U-Eva give a file-macro mean VUS-PR of **0.7150**. Method, protocol and an out-of-benchmark test on TAB: preprint [doi:10.5281/zenodo.25719536](https://doi.org/10.5281/zenodo.25719536); code: [github.com/ParfenovichDmitry/BMPI-AD](https://github.com/ParfenovichDmitry/BMPI-AD) (Apache-2.0).
 
+### Evaluate BMPI-AD on TSB-AD-M
+
+The same frozen BMPI-AD detector is applied to multivariate series by a fixed, label-free channel rule: every non-constant channel with more than two distinct values over the series is scored by the univariate BMPI-AD with the training prefix as reference, and the channel scores are merged at each step (mean with 1-3 continuous channels, mean of the 3 highest scores otherwise; mean over all non-constant channels when no channel is continuous). On univariate series the score is identical to the TSB-AD-U submission. No hyperparameters are tuned per dataset.
+
+```bash
+python benchmark_exp/Run_Detector_M.py --AD_Name BMPI_AD
+```
+
+The [180 per-file results](leaderboard_results/Multi_BMPI_AD.csv) on TSB-AD-M-Eva give a file-macro mean VUS-PR of **0.5740**.
